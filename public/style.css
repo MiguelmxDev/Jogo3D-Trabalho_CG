@@ -1,0 +1,288 @@
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: Arial, Helvetica, sans-serif;
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+#gameCanvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  background: linear-gradient(180deg, #7ec8ff 0%, #d4edf8 100%);
+}
+
+.panel {
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  min-width: 280px;
+  background: rgba(15, 23, 42, 0.76);
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: 12px;
+  padding: 12px 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+  backdrop-filter: blur(6px);
+}
+
+.lobbyOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.62);
+}
+
+.lobbyOverlay.hidden {
+  display: none;
+}
+
+.lobbyCard {
+  width: min(440px, 100%);
+  padding: 28px;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: 20px;
+  background: rgba(15, 23, 42, 0.96);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.4);
+  text-align: center;
+}
+
+.lobbyCard h1 {
+  margin: 0 0 8px;
+  font-size: clamp(24px, 5vw, 34px);
+}
+
+.lobbyCard p {
+  color: #cbd5e1;
+}
+
+.rouletteWheel {
+  position: relative;
+  display: grid;
+  width: 176px;
+  height: 176px;
+  margin: 22px auto 16px;
+  place-items: center;
+  border: 5px solid #e2e8f0;
+  border-radius: 50%;
+  background: #1e293b;
+}
+
+.rouletteWheel::before {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(#2d6cdf 0deg 180deg, #d94d5f 180deg 360deg);
+  content: "";
+  animation: rouletteSpin 0.65s linear infinite;
+}
+
+.rouletteWheel::after {
+  position: absolute;
+  top: -13px;
+  z-index: 2;
+  width: 0;
+  height: 0;
+  border-right: 12px solid transparent;
+  border-left: 12px solid transparent;
+  border-top: 20px solid #facc15;
+  content: "";
+}
+
+.rouletteWheel.stopped::before {
+  animation: none;
+}
+
+.rouletteWheel span {
+  z-index: 1;
+  display: grid;
+  width: 82px;
+  height: 82px;
+  place-items: center;
+  border: 3px solid #e2e8f0;
+  border-radius: 50%;
+  background: #0f172a;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+#rouletteResult {
+  display: block;
+  min-height: 24px;
+  color: #facc15;
+  white-space: pre-line;
+}
+
+#lobbyPlayers {
+  margin-bottom: 0;
+}
+
+@keyframes rouletteSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.picker {
+  top: 20px;
+  left: auto;
+  right: 20px;
+  width: min(390px, calc(100vw - 40px));
+}
+
+.picker.hidden {
+  display: none;
+}
+
+.picker h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.picker p {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: #dbeafe;
+}
+
+.characterChoices {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.characterChoices button {
+  flex: 1;
+  padding: 11px 8px;
+  background: #334155;
+}
+
+.characterChoices button[data-character="pai"] {
+  border-bottom: 4px solid #2d6cdf;
+}
+
+.characterChoices button[data-character="mae"] {
+  border-bottom: 4px solid #d94d5f;
+}
+
+.characterChoices button[data-character="filho"] {
+  border-bottom: 4px solid #2ea76e;
+}
+
+.characterChoices button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.picker small {
+  display: block;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+#statusLine, #roleLine, #timerLine, #objectiveLine {
+  margin: 4px 0;
+  font-size: 14px;
+}
+
+.banner {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 20px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(96, 165, 250, 0.6);
+  color: #f8fafc;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.banner.visible {
+  opacity: 1;
+}
+
+.modal {
+  position: absolute;
+  z-index: 40;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(420px, 70vw);
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 16px;
+  padding: 26px 20px 18px;
+  text-align: center;
+  box-shadow: 0 24px 52px rgba(0, 0, 0, 0.35);
+}
+
+.modal.hidden {
+  display: none;
+}
+
+.modal h2 {
+  margin: 0 0 12px;
+  font-size: 1.4rem;
+}
+
+.modal p {
+  margin: 0 0 18px;
+  font-size: 1rem;
+  color: #dbeafe;
+}
+
+.actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+
+button {
+  border: none;
+  border-radius: 12px;
+  background: #2563eb;
+  color: white;
+  padding: 12px 18px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #1d4ed8;
+}
+
+#cancelBtn {
+  background: #ef4444;
+}
+
+#cancelBtn:hover {
+  background: #dc2626;
+}
+
+#crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}

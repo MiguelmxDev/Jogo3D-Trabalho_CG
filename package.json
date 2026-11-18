@@ -1,0 +1,13 @@
+{
+  "name": "jogo-hide-cg",
+  "version": "1.0.0",
+  "description": "Jogo 3D multiplayer Hide-and-Seek em terceira pessoa",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ws": "^8.18.0"
+  }
+}
