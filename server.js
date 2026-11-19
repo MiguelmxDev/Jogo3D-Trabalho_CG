@@ -218,36 +218,38 @@ class Match {
   }
 
   handleCapture(playerId, member) {
-    if (this.phase !== 'seek') return;
+  const reject = (why) => console.log(`[capture] recusado: ${why}`);
+  console.log(`[capture] recebido member=${member}`);
 
-    const player = this.players.get(playerId);
-    if (!player || player.role !== 'seeker') return;
+  if (this.phase !== 'seek') return reject(`fase=${this.phase}`);
 
-    const familyMember = FAMILY.includes(member) ? member : null;
-    if (!familyMember) return;
+  const player = this.players.get(playerId);
+  if (!player || player.role !== 'seeker') return reject('jogador não é procurador');
 
-    if (this.hidden[familyMember].found) return;
+  const familyMember = FAMILY.includes(member) ? member : null;
+  if (!familyMember) return reject(`membro inválido (${member})`);
+  if (this.hidden[familyMember].found) return reject('já encontrado');
 
-    const target = this.hidden[familyMember].position;
-    const distance = Math.hypot(
-      player.position.x - target.x,
-      player.position.z - target.z,
-    );
+  const target = this.hidden[familyMember].position;
+  const distance = Math.hypot(
+    player.position.x - target.x,
+    player.position.z - target.z,
+  );
+  console.log(`[capture] distância no servidor=${distance.toFixed(1)}`);
+  if (distance > 40) return reject(`distância=${distance.toFixed(1)}`);
 
-    if (distance > 12) return;
+  this.hidden[familyMember].found = true;
+  this.message = `Você encontrou ${FAMILY_LABELS[familyMember]}!`;
 
-    this.hidden[familyMember].found = true;
-    this.message = `Você encontrou ${FAMILY_LABELS[familyMember]}!`;
-
-    const foundCount = Object.values(this.hidden).filter((item) => item.found).length;
-    if (foundCount >= 3) {
-      this.phase = 'finished';
-      this.winner = 'seeker';
-      this.message = 'O procurador venceu! Todos os personagens foram encontrados.';
-    }
-
-    this.broadcastPlayersState();
+  const foundCount = Object.values(this.hidden).filter((item) => item.found).length;
+  if (foundCount >= 3) {
+    this.phase = 'finished';
+    this.winner = 'seeker';
+    this.message = 'O procurador venceu! Todos os personagens foram encontrados.';
   }
+
+  this.broadcastPlayersState();
+}
 
   tick() {
     if (this.phase === 'hide' && this.currentCharacter && this.hideTimerEnds > 0
