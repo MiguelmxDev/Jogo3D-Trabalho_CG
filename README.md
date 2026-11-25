@@ -34,7 +34,8 @@ O servidor aceita exatamente dois jogadores. O sorteio acontece quando ambos est
 - Clique esquerdo durante a partida: ocultar o cursor e travá-lo para controlar a câmera
 - Clique direito: abrir confirmação do esconderijo
 - E: confirmar o esconderijo; Esc: cancelar
-- Na procura, o clique esquerdo também tenta capturar o personagem na mira
+- Na procura, clique esquerdo ou E tenta capturar o personagem na mira
+- O procurador colide com personagens ainda não encontrados; a colisão some após a captura
 
 O escondedor acompanha o procurador em terceira pessoa durante a fase de procura. A sala de espera exibe a roleta de sorteio quando os dois jogadores estão conectados.
 
@@ -47,5 +48,6 @@ O escondedor acompanha o procurador em terceira pessoa durante a fase de procura
 
 ## Observações
 
-- A versão atual mantém a proposta da tarefa com modelos básicos em cubos e uma casa 3D minimalista, com sincronização em tempo real entre os dois jogadores.
+- A casa é carregada de `public/models/casa.obj`. O OBJ deve manter o chão e as paredes como objetos separados; as hitboxes retangulares são calculadas por objeto. O chão é identificado pela maior área no plano XZ, e a cobertura não bloqueia o personagem quando ele está abaixo dela.
+- O modelo deve estar orientado com Y para cima e ter as transformações aplicadas no Blender. A casa é renderizada com uma cor sólida; os materiais do MTL não são aplicados.
 - A validação do turno e da fase de captura é feita pelo servidor para manter a partida consistente.

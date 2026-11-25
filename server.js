@@ -9,275 +9,323 @@ const wss = new WebSocketServer({ server });
 const PORT = process.env.PORT || 3000;
 
 const FAMILY = ['pai', 'mae', 'filho'];
-const FAMILY_LABELS = {
-  pai: 'Pai',
-  mae: 'Mãe',
-  filho: 'Filho',
-};
-const FAMILY_COLORS = {
-  pai: '#2D6CDF',
-  mae: '#D94D5F',
-  filho: '#2EA76E',
-};
-const MAX_PLAYERS = 2;
-const ARENA_LIMIT = 14;
+const FAMILY_LABELS = { pai: 'Pai', mae: 'Mãe', filho: 'Filho' };
+const MAX_PLAYERS = 4;
+const ARENA_LIMIT = 25;
+const PLAYER_HALF_SIZE = 0.64;
+const FAMILY_HALF_SIZE = 1.21 / 2;
 const ROLE_REVEAL_DURATION_MS = 3000;
+const HIDE_DURATION_MS = 120000;
 
 class Match {
   constructor() {
     this.players = new Map();
-    this.phase = 'waiting';
+    this.phase = 'lobby';
     this.roundNumber = 0;
-    this.currentCharacter = 'pai';
-    this.message = 'Aguardando jogadores...';
-    this.tickHandle = null;
+    this.message = 'Todos os jogadores devem confirmar para iniciar o sorteio.';
     this.roundStartedAt = 0;
-    this.lastStateBroadcastAt = 0;
     this.hideTimerEnds = 0;
     this.seekTimerEnds = 0;
-    this.hidden = {
-      pai: { confirmed: false, found: false, position: { x: 0, z: 0 } },
-      mae: { confirmed: false, found: false, position: { x: 0, z: 0 } },
-      filho: { confirmed: false, found: false, position: { x: 0, z: 0 } },
-    };
+    this.lastStateBroadcastAt = 0;
+    this.lastMovementBroadcastAt = 0;
+    this.movementBroadcastTimer = null;
+    this.pendingMovementBroadcast = false;
+    this.hidden = this.createHiddenState();
     this.winner = null;
-    this.currentPlayers = 0;
     this.startLoop();
   }
 
+  createHiddenState() {
+    return Object.fromEntries(FAMILY.map((name) => [
+      name,
+      { confirmed: false, found: false, ownerId: null, position: { x: 0, y: 0, z: -10 } },
+    ]));
+  }
+
   startLoop() {
-    this.tickHandle = setInterval(() => this.tick(), 100);
+    setInterval(() => this.tick(), 100);
   }
 
   registerPlayer(ws) {
     const playerId = `player-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-    const player = {
+    this.players.set(playerId, {
       id: playerId,
       ws,
       role: null,
-      position: { x: 0, z: 0 },
+      selectedCharacter: null,
+      characterReady: false,
+      controllingCharacter: false,
+      ready: false,
+      position: { x: 0, y: 0, z: -10 },
       rotationY: 0,
-      connected: true,
-    };
-
-    this.players.set(playerId, player);
-    this.currentPlayers = this.players.size;
-    this.sendStateToPlayer(playerId);
-
-    if (this.players.size === MAX_PLAYERS) {
-      this.startMatch();
-    }
+    });
+    this.broadcastPlayersState();
     return playerId;
   }
 
   disconnectPlayer(playerId) {
-    if (!this.players.has(playerId)) {
-      return;
-    }
-
-    const player = this.players.get(playerId);
-    player.connected = false;
     this.players.delete(playerId);
-    this.currentPlayers = this.players.size;
-
-    if (this.players.size < 2) {
-      this.phase = 'waiting';
-      this.message = 'Aguardando outro jogador para iniciar uma nova partida.';
-      this.winner = null;
-      this.players.forEach((remainingPlayer) => {
-        remainingPlayer.role = null;
-      });
-      this.resetRoundState();
+    if (this.phase !== 'lobby') {
+      this.resetToLobby();
+    } else {
       this.broadcastPlayersState();
     }
   }
 
-  resetRoundState() {
-    this.currentCharacter = 'pai';
+  resetToLobby() {
+    this.phase = 'lobby';
     this.roundStartedAt = 0;
     this.hideTimerEnds = 0;
     this.seekTimerEnds = 0;
-    this.hidden = {
-      pai: { confirmed: false, found: false, position: { x: 0, z: 0 } },
-      mae: { confirmed: false, found: false, position: { x: 0, z: 0 } },
-      filho: { confirmed: false, found: false, position: { x: 0, z: 0 } },
-    };
+    this.hidden = this.createHiddenState();
     this.winner = null;
+    this.message = 'Todos os jogadores devem confirmar para iniciar o sorteio.';
     this.players.forEach((player) => {
-      player.position = player.role === 'seeker' ? { x: 0, z: 12 } : { x: 0, z: 0 };
+      player.role = null;
+      player.selectedCharacter = null;
+      player.characterReady = false;
+      player.controllingCharacter = false;
+      player.ready = false;
+      player.position = { x: 0, y: 0, z: 0 };
       player.rotationY = 0;
     });
-  }
-
-  startMatch() {
-    this.resetRoundState();
-    this.roundNumber += 1;
-    const ids = [...this.players.keys()];
-    const hiderId = ids[Math.floor(Math.random() * ids.length)];
-    this.players.forEach((player) => {
-      player.role = player.id === hiderId ? 'hider' : 'seeker';
-      player.rotationY = Math.PI;
-    });
-    const seeker = [...this.players.values()].find((player) => player.role === 'seeker');
-    if (seeker) {
-      seeker.position = { x: 0, z: 12 };
-    }
-
-    this.phase = 'roleReveal';
-    this.message = 'Sorteio realizado! Verificando as funções...';
-    this.roundStartedAt = Date.now();
-    this.hideTimerEnds = 0;
-    this.seekTimerEnds = 0;
-    this.broadcastPlayersState();
-
-  }
-
-  beginHidePhase() {
-    this.phase = 'hide';
-    this.currentCharacter = null;
-    this.message = 'Escolha um personagem para esconder.';
-    this.hideTimerEnds = 0;
-    this.broadcastPlayersState();
-  }
-
-  advanceToNextCharacter() {
-    this.currentCharacter = null;
-    this.hideTimerEnds = 0;
-
-    if (FAMILY.every((member) => this.hidden[member].confirmed)) {
-      this.phase = 'seek';
-      this.seekTimerEnds = Date.now() + 300000;
-      this.message = 'A fase de procura começou!';
-    } else {
-      this.message = 'Escolha o próximo personagem para esconder.';
-    }
-
     this.broadcastPlayersState();
   }
 
   selectCharacter(playerId, member) {
-    if (this.phase !== 'hide' || this.currentCharacter !== null) return;
-
+    if (this.phase !== 'characterSelect' || !FAMILY.includes(member)) return;
     const player = this.players.get(playerId);
-    if (!player || player.role !== 'hider' || !FAMILY.includes(member)
-      || this.hidden[member].confirmed) {
-      return;
-    }
+    if (!player || player.role !== 'hider' || player.characterReady) return;
 
-    this.currentCharacter = member;
-    this.hideTimerEnds = Date.now() + 120000;
-    this.message = `Esconda o ${FAMILY_LABELS[member]}. Você tem 2 minutos.`;
+    const usedByOther = [...this.players.values()].some((other) =>
+      other.id !== playerId && other.selectedCharacter === member,
+    );
+    if (usedByOther) return;
+
+    player.selectedCharacter = member;
+    this.broadcastPlayersState();
+  }
+
+  confirmCharacterSelection(playerId) {
+    if (this.phase !== 'characterSelect') return;
+    const player = this.players.get(playerId);
+    if (!player || player.role !== 'hider' || !player.selectedCharacter) return;
+
+    player.characterReady = true;
+    this.hidden[player.selectedCharacter].ownerId = player.id;
+    this.broadcastPlayersState();
+
+    const hiders = [...this.players.values()].filter((entry) => entry.role === 'hider');
+    if (hiders.every((entry) => entry.characterReady)) {
+      this.beginHidePhase();
+    }
+  }
+
+  confirmLobbyReady(playerId) {
+    if (this.phase !== 'lobby') return;
+    const player = this.players.get(playerId);
+    if (!player) return;
+    player.ready = true;
+    this.broadcastPlayersState();
+    this.tryStartMatch();
+  }
+
+  tryStartMatch() {
+    if (this.players.size < 2) return;
+    const allReady = [...this.players.values()].every((player) => player.ready);
+    if (!allReady) return;
+    this.startMatch();
+  }
+
+  startMatch() {
+    this.roundNumber += 1;
+    this.hidden = this.createHiddenState();
+    this.winner = null;
+
+    const ids = [...this.players.keys()];
+    const seekerId = ids[Math.floor(Math.random() * ids.length)];
+    this.players.forEach((player) => {
+      player.role = player.id === seekerId ? 'seeker' : 'hider';
+      player.selectedCharacter = null;
+      player.characterReady = false;
+      player.controllingCharacter = false;
+      player.position = player.role === 'seeker'
+        ? { x: -3, y: 0, z: 20 }
+        : { x: 0, y: 0, z: -10 };
+      player.rotationY = Math.PI;
+    });
+
+    this.phase = 'roleReveal';
+    this.roundStartedAt = Date.now();
+    this.message = 'Sorteio realizado!';
+    this.broadcastPlayersState();
+  }
+
+  beginHidePhase() {
+    this.phase = 'hide';
+    this.hideTimerEnds = Date.now() + HIDE_DURATION_MS;
+    this.message = 'Cada jogador deve esconder seu personagem.';
     this.broadcastPlayersState();
   }
 
   confirmHidePosition(playerId) {
     if (this.phase !== 'hide') return;
-
     const player = this.players.get(playerId);
     if (!player || player.role !== 'hider') return;
+    const member = player.selectedCharacter;
+    if (!member || this.hidden[member].ownerId !== playerId
+      || this.hidden[member].confirmed) return;
 
-    const char = this.currentCharacter;
-    if (!char || !FAMILY.includes(char)) return;
-
-    this.hidden[char] = {
+    this.hidden[member] = {
       confirmed: true,
       found: false,
+      ownerId: playerId,
       position: { ...player.position },
     };
-
-    this.message = `${FAMILY_LABELS[char]} escondido com sucesso!`;
-    this.advanceToNextCharacter();
+    this.message = `${FAMILY_LABELS[member]} foi escondido.`;
+    this.advanceHidePhase();
   }
 
-  handlePlayerPosition(playerId, payload) {
+  startCharacterControl(playerId) {
+    if (this.phase !== 'seek') return;
     const player = this.players.get(playerId);
-    if (!player || !payload || !['hide', 'seek'].includes(this.phase)) {
-      return;
-    }
-    if (this.phase === 'hide' && this.currentCharacter === null) {
-      return;
-    }
+    const member = player?.selectedCharacter;
+    if (!player || player.role !== 'hider' || !member
+      || !this.hidden[member].confirmed || this.hidden[member].found) return;
 
-    if ((this.phase === 'hide' && player.role !== 'hider')
-      || (this.phase === 'seek' && player.role !== 'seeker')) {
-      return;
-    }
-
-    const { x, z, rotationY } = payload || {};
-    if (![x, z, rotationY].every((value) => Number.isFinite(Number(value)))) {
-      return;
-    }
-
-    player.position = {
-      x: Math.max(-ARENA_LIMIT, Math.min(ARENA_LIMIT, Number(x))),
-      z: Math.max(-ARENA_LIMIT, Math.min(ARENA_LIMIT, Number(z))),
-    };
-    player.rotationY = Number(rotationY);
-
+    player.controllingCharacter = true;
+    player.position = { ...this.hidden[member].position };
     this.broadcastPlayersState();
   }
 
-  handleCapture(playerId, member) {
-  const reject = (why) => console.log(`[capture] recusado: ${why}`);
-  console.log(`[capture] recebido member=${member}`);
+  confirmCharacterMove(playerId) {
+    if (this.phase !== 'seek') return;
+    const player = this.players.get(playerId);
+    const member = player?.selectedCharacter;
+    if (!player || player.role !== 'hider' || !player.controllingCharacter
+      || !member || this.hidden[member].found) return;
 
-  if (this.phase !== 'seek') return reject(`fase=${this.phase}`);
-
-  const player = this.players.get(playerId);
-  if (!player || player.role !== 'seeker') return reject('jogador não é procurador');
-
-  const familyMember = FAMILY.includes(member) ? member : null;
-  if (!familyMember) return reject(`membro inválido (${member})`);
-  if (this.hidden[familyMember].found) return reject('já encontrado');
-
-  const target = this.hidden[familyMember].position;
-  const distance = Math.hypot(
-    player.position.x - target.x,
-    player.position.z - target.z,
-  );
-  console.log(`[capture] distância no servidor=${distance.toFixed(1)}`);
-  if (distance > 40) return reject(`distância=${distance.toFixed(1)}`);
-
-  this.hidden[familyMember].found = true;
-  this.message = `Você encontrou ${FAMILY_LABELS[familyMember]}!`;
-
-  const foundCount = Object.values(this.hidden).filter((item) => item.found).length;
-  if (foundCount >= 3) {
-    this.phase = 'finished';
-    this.winner = 'seeker';
-    this.message = 'O procurador venceu! Todos os personagens foram encontrados.';
+    this.hidden[member].position = { ...player.position };
+    player.controllingCharacter = false;
+    this.broadcastPlayersState();
   }
 
-  this.broadcastPlayersState();
-}
+  advanceHidePhase() {
+    const assigned = FAMILY.filter((member) => this.hidden[member].ownerId);
+    if (assigned.length > 0 && assigned.every((member) => this.hidden[member].confirmed)) {
+      this.phase = 'seek';
+      this.seekTimerEnds = Date.now() + 300000;
+      this.message = 'A fase de procura começou!';
+    }
+    this.broadcastPlayersState();
+  }
+
+  handlePlayerPosition(playerId, payload) {
+    if (!payload) return;
+    const player = this.players.get(playerId);
+    if (!player || !['hide', 'seek'].includes(this.phase)) return;
+    const canMoveWhileHiding = this.phase === 'hide' && player.role === 'hider';
+    const canMoveWhileSeeking = this.phase === 'seek'
+      && (player.role === 'seeker'
+        || (player.role === 'hider' && player.controllingCharacter));
+    if (!canMoveWhileHiding && !canMoveWhileSeeking) return;
+
+    const { x, z, y, rotationY } = payload;
+    if (![x, z, rotationY].every((value) => Number.isFinite(Number(value)))) return;
+
+    const nextPosition = {
+      x: Math.max(-ARENA_LIMIT, Math.min(ARENA_LIMIT, Number(x))),
+      z: Math.max(-ARENA_LIMIT, Math.min(ARENA_LIMIT, Number(z))),
+      y: Math.max(0, Math.min(10, Number.isFinite(Number(y)) ? Number(y) : 0)),
+    };
+    if (this.phase === 'seek' && player.role === 'seeker'
+      && this.isBlockedByHiddenCharacter(nextPosition)) return;
+    const movingCharacter = this.phase === 'seek' && player.role === 'hider'
+      ? this.hidden[player.selectedCharacter]
+      : null;
+    if (this.phase === 'seek' && player.role === 'hider'
+      && (!movingCharacter || movingCharacter.found)) return;
+    player.position = nextPosition;
+    player.rotationY = Number(rotationY);
+    if (movingCharacter) movingCharacter.position = { ...nextPosition };
+    if (this.phase === 'seek') this.scheduleMovementBroadcast();
+  }
+
+  scheduleMovementBroadcast() {
+    this.pendingMovementBroadcast = true;
+    if (this.movementBroadcastTimer) return;
+
+    const delay = Math.max(0, 33 - (Date.now() - this.lastMovementBroadcastAt));
+    this.movementBroadcastTimer = setTimeout(() => {
+      this.movementBroadcastTimer = null;
+      if (!this.pendingMovementBroadcast) return;
+      this.pendingMovementBroadcast = false;
+      this.lastMovementBroadcastAt = Date.now();
+      this.broadcastPlayersState();
+    }, delay);
+  }
+
+  isBlockedByHiddenCharacter(position) {
+    const collisionDistance = PLAYER_HALF_SIZE + FAMILY_HALF_SIZE;
+    const jumpHeight = Number(position.y) || 0;
+    return FAMILY.some((member) => {
+      const character = this.hidden[member];
+      return character.confirmed && !character.found
+        && Math.abs(position.x - character.position.x) < collisionDistance
+        && Math.abs(position.z - character.position.z) < collisionDistance
+        && jumpHeight < 1.2;
+    });
+  }
+
+  handleCapture(playerId, member) {
+    if (this.phase !== 'seek') return;
+    const player = this.players.get(playerId);
+    if (!player || player.role !== 'seeker' || !FAMILY.includes(member)) return;
+    const familyMember = this.hidden[member];
+    if (!familyMember.confirmed || familyMember.found) return;
+
+    const distance = Math.hypot(
+      player.position.x - familyMember.position.x,
+      player.position.z - familyMember.position.z,
+    );
+    if (distance > 40) return;
+
+    familyMember.found = true;
+    const owner = [...this.players.values()].find((entry) => entry.id === familyMember.ownerId);
+    if (owner) owner.controllingCharacter = false;
+    this.message = `Você encontrou ${FAMILY_LABELS[member]}!`;
+    const assigned = FAMILY.filter((name) => this.hidden[name].ownerId);
+    if (assigned.every((name) => this.hidden[name].found)) {
+      this.phase = 'finished';
+      this.winner = 'seeker';
+      this.message = 'O procurador venceu!';
+    }
+    this.broadcastPlayersState();
+  }
 
   tick() {
-    if (this.phase === 'hide' && this.currentCharacter && this.hideTimerEnds > 0
-      && Date.now() >= this.hideTimerEnds) {
-      if (this.hidden[this.currentCharacter].confirmed === false) {
-        const hider = [...this.players.values()].find((player) => player.role === 'hider');
-        if (hider) {
-          this.confirmHidePosition(hider.id);
-        }
-      }
-    }
-
-    if (this.phase === 'seek' && this.seekTimerEnds > 0 && Date.now() >= this.seekTimerEnds) {
-      const foundCount = Object.values(this.hidden).filter((item) => item.found).length;
-      if (foundCount < 3) {
-        this.phase = 'finished';
-        this.winner = 'hider';
-        this.message = 'Tempo esgotado! O escondedor venceu.';
-      }
+    if (this.phase === 'roleReveal' && Date.now() - this.roundStartedAt >= ROLE_REVEAL_DURATION_MS) {
+      this.phase = 'characterSelect';
+      this.message = 'Escondedores: escolham e confirmem seus personagens.';
       this.broadcastPlayersState();
     }
 
-    if (this.phase === 'roleReveal' && this.roundStartedAt > 0
-      && Date.now() - this.roundStartedAt >= ROLE_REVEAL_DURATION_MS) {
-      this.beginHidePhase();
+    if (this.phase === 'hide' && this.hideTimerEnds > 0 && Date.now() >= this.hideTimerEnds) {
+      [...this.players.values()].forEach((player) => {
+        if (player.role === 'hider') this.confirmHidePosition(player.id);
+      });
+      this.advanceHidePhase();
     }
 
-    if (['hide', 'seek'].includes(this.phase)
+    if (this.phase === 'seek' && this.seekTimerEnds > 0 && Date.now() >= this.seekTimerEnds) {
+      this.phase = 'finished';
+      this.winner = 'hider';
+      this.players.forEach((player) => { player.controllingCharacter = false; });
+      this.message = 'Tempo esgotado! Os escondedores venceram.';
+      this.broadcastPlayersState();
+    }
+
+    if (['lobby', 'characterSelect', 'hide', 'seek'].includes(this.phase)
       && Date.now() - this.lastStateBroadcastAt >= 250) {
       this.lastStateBroadcastAt = Date.now();
       this.broadcastPlayersState();
@@ -286,18 +334,14 @@ class Match {
 
   getPublicStateFor(playerId) {
     const player = this.players.get(playerId);
-    const role = player ? player.role : null;
-    const remainingTime = (() => {
-      if (this.phase === 'hide' && this.currentCharacter) {
-        return Math.max(0, Math.ceil((this.hideTimerEnds - Date.now()) / 1000));
-      }
-      if (this.phase === 'seek') {
-        return Math.max(0, Math.ceil((this.seekTimerEnds - Date.now()) / 1000));
-      }
-      return 0;
-    })();
-
-    const foundCount = Object.values(this.hidden).filter((item) => item.found).length;
+    const role = player?.role || null;
+    const remainingTime = this.phase === 'hide'
+      ? Math.max(0, Math.ceil((this.hideTimerEnds - Date.now()) / 1000))
+      : this.phase === 'seek'
+        ? Math.max(0, Math.ceil((this.seekTimerEnds - Date.now()) / 1000))
+        : 0;
+    const assigned = FAMILY.filter((name) => this.hidden[name].ownerId);
+    const foundCount = assigned.filter((name) => this.hidden[name].found).length;
     const maySeeLocations = this.phase === 'seek' || this.phase === 'finished'
       || (role === 'hider' && this.phase === 'hide');
 
@@ -307,73 +351,56 @@ class Match {
       winner: this.winner,
       message: this.getMessageFor(role),
       role,
-      currentCharacter: this.currentCharacter,
+      controllingCharacter: player?.controllingCharacter || false,
+      currentCharacter: role === 'hider' ? player?.selectedCharacter : null,
+      selectedCharacter: player?.selectedCharacter || null,
+      characterReady: player?.characterReady || false,
+      lobbyReady: player?.ready || false,
       currentPlayerId: playerId,
       timer: remainingTime,
       foundCount,
+      assignedCount: assigned.length,
       playerCount: this.players.size,
-      family: Object.fromEntries(
-        FAMILY.map((name) => [
-          name,
-          {
-            name: FAMILY_LABELS[name],
-            color: FAMILY_COLORS[name],
-            position: maySeeLocations ? this.hidden[name].position : { x: 0, z: 0 },
-            confirmed: maySeeLocations && this.hidden[name].confirmed,
-            found: this.hidden[name].found,
-          },
-        ]),
-      ),
+      family: Object.fromEntries(FAMILY.map((name) => [
+        name,
+        {
+          name: FAMILY_LABELS[name],
+          position: maySeeLocations ? this.hidden[name].position : { x: 0, y: 0, z: 0 },
+          confirmed: maySeeLocations && this.hidden[name].confirmed,
+          found: this.hidden[name].found,
+          ownerId: this.hidden[name].ownerId,
+        },
+      ])),
       players: [...this.players.values()].map((p) => ({
         id: p.id,
         role: p.role,
-        position: role === 'seeker' && this.phase === 'hide' && p.role === 'hider'
-          ? { x: 0, z: 12 }
-          : p.position,
+        selectedCharacter: p.selectedCharacter,
+        characterReady: p.characterReady,
+        controllingCharacter: p.controllingCharacter,
+        ready: p.ready,
+        position: p.position,
         rotationY: p.rotationY,
       })),
     };
   }
 
   getMessageFor(role) {
-    const foundCount = Object.values(this.hidden).filter((item) => item.found).length;
+    if (this.phase === 'lobby') return this.message;
     if (this.phase === 'roleReveal') {
       return role === 'hider'
-        ? 'Sorteio concluído: você foi escolhido para esconder!'
-        : 'Sorteio concluído: você foi escolhido para procurar!';
+        ? 'Sorteio concluído: você vai esconder seu personagem.'
+        : 'Sorteio concluído: você vai procurar.';
     }
-
-    if (this.phase === 'hide' && role === 'seeker') {
-      return 'O escondedor está preparando os personagens. Aguarde do lado de fora.';
-    }
-
-    if (this.phase === 'seek') {
-      if (this.message.startsWith('Você encontrou')) {
-        return role === 'seeker'
-          ? this.message
-          : this.message.replace('Você encontrou', 'O procurador encontrou');
-      }
-      return role === 'seeker'
-        ? 'A procura começou! Encontre os três personagens.'
-        : 'Todos os personagens estão escondidos. Aguarde o resultado da procura.';
-    }
-
     if (this.phase === 'finished') {
       const didWin = this.winner === role;
-      return didWin
-        ? `Você venceu! ${foundCount}/3 personagens encontrados.`
-        : `Você perdeu. ${foundCount}/3 personagens foram encontrados.`;
+      return didWin ? 'Você venceu!' : 'Você perdeu.';
     }
-
     return this.message;
   }
 
   sendStateToPlayer(playerId) {
     const player = this.players.get(playerId);
-    if (!player || !player.ws || player.ws.readyState !== 1) {
-      return;
-    }
-
+    if (!player?.ws || player.ws.readyState !== 1) return;
     player.ws.send(JSON.stringify({
       type: 'state',
       state: this.getPublicStateFor(playerId),
@@ -394,7 +421,7 @@ app.get('/health', (_req, res) => {
 
 wss.on('connection', (ws) => {
   if (match.players.size >= MAX_PLAYERS) {
-    ws.close(1013, 'A partida aceita exatamente dois jogadores.');
+    ws.close(1013, 'Esta sala aceita no máximo quatro jogadores.');
     return;
   }
   const playerId = match.registerPlayer(ws);
@@ -403,30 +430,20 @@ wss.on('connection', (ws) => {
     try {
       const data = JSON.parse(String(raw));
       const { type, payload } = data;
-
-      if (type === 'playerState') {
-        match.handlePlayerPosition(playerId, payload || {});
-      }
-
-      if (type === 'confirmHide') {
-        match.confirmHidePosition(playerId);
-      }
-
-      if (type === 'selectCharacter') {
-        match.selectCharacter(playerId, payload?.member);
-      }
-
-      if (type === 'capture') {
-        match.handleCapture(playerId, payload?.member || data.member);
-      }
+      if (type === 'playerState') match.handlePlayerPosition(playerId, payload || {});
+      if (type === 'confirmHide') match.confirmHidePosition(playerId);
+      if (type === 'selectCharacter') match.selectCharacter(playerId, payload?.member);
+      if (type === 'confirmCharacterSelection') match.confirmCharacterSelection(playerId);
+      if (type === 'confirmLobbyReady') match.confirmLobbyReady(playerId);
+      if (type === 'startCharacterControl') match.startCharacterControl(playerId);
+      if (type === 'confirmCharacterMove') match.confirmCharacterMove(playerId);
+      if (type === 'capture') match.handleCapture(playerId, payload?.member || data.member);
     } catch (error) {
       console.error('Falha ao processar mensagem do cliente:', error);
     }
   });
 
-  ws.on('close', () => {
-    match.disconnectPlayer(playerId);
-  });
+  ws.on('close', () => match.disconnectPlayer(playerId));
 });
 
 server.listen(PORT, '0.0.0.0', () => {

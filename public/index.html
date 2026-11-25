@@ -17,7 +17,7 @@
           <span id="rouletteText">AGUARDANDO</span>
         </div>
         <strong id="rouletteResult"></strong>
-        <p id="lobbyPlayers">Jogadores: 0/2</p>
+        <p id="lobbyPlayers">Jogadores: 0/4</p>
       </div>
     </div>
 
@@ -29,21 +29,21 @@
     </div>
 
     <div id="characterPicker" class="panel picker hidden">
-      <h2>Quem você quer esconder?</h2>
-      <p>Escolha um personagem. O tempo começa após a seleção.</p>
+      <h2>Qual personagem você controla?</h2>
+      <p>Depois do sorteio, escolha um personagem e confirme com E e Enter.</p>
       <div class="characterChoices">
         <button type="button" data-character="pai">Pai</button>
         <button type="button" data-character="mae">Mãe</button>
         <button type="button" data-character="filho">Filho</button>
       </div>
-      <small>1 Pai · 2 Mãe · 3 Filho<br />W/A/S/D para andar · Clique esquerdo oculta o cursor · Clique direito posiciona</small>
+      <small>No lobby: E e depois Enter para confirmar e sortear o procurador.<br />Após o sorteio: 1 Pai · 2 Mãe · 3 Filho, depois E e Enter para confirmar.<br />W/A/S/D para andar · Espaço para pular</small>
     </div>
 
     <div id="messageBanner" class="banner"></div>
 
     <div id="confirmDialog" class="modal hidden">
-      <h2>Confirmar esconderijo</h2>
-      <p>Deseja confirmar o esconderijo deste personagem?</p>
+      <h2 id="confirmTitle">Confirmar esconderijo</h2>
+      <p id="confirmMessage">Deseja confirmar o esconderijo deste personagem?</p>
       <div class="actions">
         <button id="confirmBtn">E — Confirmar</button>
         <button id="cancelBtn">ESC — Cancelar</button>

@@ -9,6 +9,7 @@ const ROLE_REVEAL_SPIN_MS = 2000;
 
 // Arquivos de recurso (relativos a /public)
 const OBJ_SRC = 'models/cube.obj';
+const HOUSE_OBJ_SRC = 'models/casa.obj';
 const TEXTURE_SRC = { wall: 'textures/wall.svg', wood: 'textures/wood.svg' };
 
 const canvas = document.getElementById('gameCanvas');
@@ -33,7 +34,9 @@ const rouletteResult = document.getElementById('rouletteResult');
 /* ---------- WebGL ---------- */
 let gl, prog;
 const U = {};                 // uniforms
-let cubeMesh = null;          // malha carregada do OBJ
+let cubeMesh = null;
+let houseMesh = null;
+let activeMesh = null;
 const textures = {};
 const camera = { pos: [0, 2, 5], target: [0, 0, 0], fov: 65, aspect: 1, near: 0.1, far: 200 };
 let camLook = [0, 0, -1];
@@ -57,6 +60,7 @@ const state = {
   familyMeshes: {},
   controlledMesh: null,
   pendingHideConfirmation: false,
+  controllingCharacter: false,
   yaw: 0,
   pitch: 0.25,
   cameraYaw: 0,
@@ -73,12 +77,16 @@ const state = {
   roleRevealStartedAt: 0,
   lastLobbyDisplay: '',
   orbitOffset: 0,
+  jumpRequested: false,
+  verticalVelocity: 0,
+  jumpHeight: 0,
+  grounded: true,
 };
 
 const worldBounds = { minX: -14, maxX: 14, minZ: -14, maxZ: 14 };
 const playerHalfSize = 0.64;
-const FLOOR_TOP = -0.2;
-const HOUSE_WALL_HEIGHT = 6;
+const PLAYER_HEIGHT = 1.21;
+let FLOOR_TOP = -0.2;
 
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
@@ -160,23 +168,72 @@ function createTexture(img) {
   return t;
 }
 
-function configScene(objText, images) {
-  // Malha vinda do leitor OBJ próprio; unitBox -> cubo 1x1x1 centrado na origem
-  cubeMesh = parseOBJ(objText, { unitBox: true });
+function createMesh(objText, options) {
+  const parsed = parseOBJ(objText, options);
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, parsed.data, gl.STATIC_DRAW);
+  return { buffer, count: parsed.count };
+}
 
-  const buf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-  gl.bufferData(gl.ARRAY_BUFFER, cubeMesh.data, gl.STATIC_DRAW);
-
+function bindMesh(mesh) {
+  if (activeMesh === mesh) return;
+  activeMesh = mesh;
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
   const stride = 8 * 4;
   [['position', 3, 0], ['normal', 3, 3 * 4], ['texCoord', 2, 6 * 4]].forEach(([name, size, off]) => {
     const ptr = gl.getAttribLocation(prog, name);
     gl.enableVertexAttribArray(ptr);
     gl.vertexAttribPointer(ptr, size, gl.FLOAT, false, stride, off);
   });
+}
 
+function configScene(cubeText, houseText, images) {
+  cubeMesh = createMesh(cubeText, { unitBox: true });
+  houseMesh = createMesh(houseText);
   Object.keys(images).forEach((name) => { textures[name] = createTexture(images[name]); });
   gl.uniform1i(U.tex, 0);
+}
+
+function getOBJObjectBounds(objText) {
+  const objects = [];
+  let current = null;
+
+  function startObject(name) {
+    if (current && current.vertexCount) objects.push(current);
+    current = {
+      name,
+      min: [Infinity, Infinity, Infinity],
+      max: [-Infinity, -Infinity, -Infinity],
+      vertexCount: 0,
+    };
+  }
+
+  objText.split(/\r?\n/).forEach((line) => {
+    const trimmed = line.trim();
+    const objectMatch = trimmed.match(/^(?:o|g)\s+(.+)/);
+    if (objectMatch) {
+      startObject(objectMatch[1]);
+      return;
+    }
+
+    const vertexMatch = trimmed.match(/^v\s+([-+\deE.]+)\s+([-+\deE.]+)\s+([-+\deE.]+)/);
+    if (!vertexMatch) return;
+    if (!current) startObject('default');
+
+    const vertex = vertexMatch.slice(1).map(Number);
+    if (!vertex.every(Number.isFinite)) {
+      throw new Error(`Vértice inválido no OBJ da casa: ${trimmed}`);
+    }
+    vertex.forEach((value, axis) => {
+      current.min[axis] = Math.min(current.min[axis], value);
+      current.max[axis] = Math.max(current.max[axis], value);
+    });
+    current.vertexCount += 1;
+  });
+
+  if (current && current.vertexCount) objects.push(current);
+  return objects;
 }
 
 /* ---------- Cena ---------- */
@@ -187,6 +244,13 @@ function makeBox(o) {
   };
 }
 
+function inflateBox(box, margin) {
+  return {
+    min: box.min.map((value) => value - margin),
+    max: box.max.map((value) => value + margin),
+  };
+}
+
 function createObject(pos, scale, color, extra) {
   return Object.assign({
     pos, scale, rotY: 0, rotX: 0, color: rgb(color), tex: null,
@@ -194,54 +258,44 @@ function createObject(pos, scale, color, extra) {
   }, extra || {});
 }
 
-function addWall(x, z, width, depth, height = HOUSE_WALL_HEIGHT) {
-  const wall = createObject([x, FLOOR_TOP + height / 2, z], [width, height, depth], 0x8b5e34, {
-    tex: 'wall', uvScale: [Math.max(width, depth) / 3, height / 3], shininess: 8,
+function buildHouse(objText) {
+  const objects = getOBJObjectBounds(objText);
+  if (!objects.length) throw new Error('O OBJ da casa não contém objetos com vértices.');
+
+  const floor = objects.reduce((largest, object) => {
+    const area = (object.max[0] - object.min[0]) * (object.max[2] - object.min[2]);
+    const largestArea = (largest.max[0] - largest.min[0]) * (largest.max[2] - largest.min[2]);
+    return area > largestArea ? object : largest;
   });
-  staticObjects.push(wall);
-  raycastBlockers.push(makeBox(wall));
-  colliders.push({ x, z, halfX: width / 2, halfZ: depth / 2 });
-}
+  FLOOR_TOP = floor.max[1];
+  worldBounds.minX = floor.min[0] + playerHalfSize;
+  worldBounds.maxX = floor.max[0] - playerHalfSize;
+  worldBounds.minZ = floor.min[2] + playerHalfSize;
+  worldBounds.maxZ = floor.max[2] - playerHalfSize;
 
-function addFurniture(x, z, width, height, depth, color) {
-  const f = createObject([x, FLOOR_TOP + height / 2, z], [width, height, depth], color, { shininess: 64 });
-  staticObjects.push(f);
-  raycastBlockers.push(makeBox(f));
-  colliders.push({ x, z, halfX: width / 2, halfZ: depth / 2 });
-}
-
-function buildHouse() {
-  // chão com textura de madeira
-  staticObjects.push(createObject([0, -0.5, 0], [32, 0.6, 32], 0xd9b38c, {
-    tex: 'wood', uvScale: [8, 8], shininess: 16,
+  staticObjects.push(createObject([0, 0, 0], [1, 1, 1], 0xc8c4bd, {
+    mesh: houseMesh, shininess: 16,
   }));
 
-  addWall(0, -10, 20, 0.6);
-  addWall(-5.75, 10, 8.5, 0.6);
-  addWall(5.75, 10, 8.5, 0.6);
-  addWall(-10, 0, 0.6, 20);
-  addWall(10, 0, 0.6, 20);
-
-  addWall(-2.65, 0, 2.7, 0.5);
-  addWall(2.65, 0, 2.7, 0.5);
-  addWall(-5, -2.5, 0.5, 7);
-  addWall(5, -2.5, 0.5, 7);
-
-  addFurniture(-6, -5, 2.6, 1.2, 1.2, 0x6b7280);
-  addFurniture(6, -5, 1.5, 0.8, 3, 0x7c3aed);
-  addFurniture(-6, 5, 1.5, 0.8, 3, 0x7c3aed);
-  addFurniture(0, -3.2, 2.8, 1.6, 1.8, 0x6b7280);
-  addFurniture(7.2, -1.8, 1.4, 2.2, 1.3, 0xd1d5db);
-  addFurniture(-7.3, -1.8, 1.3, 2.4, 0.8, 0x7c2d12);
-  addFurniture(7.2, 5.4, 2.8, 0.3, 3.5, 0x8b5e34);
-  addFurniture(-2.4, -3.2, 0.7, 0.9, 0.7, 0x475569);
-  addFurniture(2.4, -3.2, 0.7, 0.9, 0.7, 0x475569);
-
-  // tapete (cor sólida, sem colisão)
-  staticObjects.push(createObject([0, FLOOR_TOP + 0.025, -3.2], [4.5, 0.05, 4.2], 0x9f4b4b, { shininess: 4 }));
-
-  // teto
-  staticObjects.push(createObject([0, FLOOR_TOP + HOUSE_WALL_HEIGHT + 0.2, 0], [20, 0.4, 20], 0x5b3a25, { shininess: 4 }));
+  objects.forEach((object) => {
+    if (object === floor) return;
+    const x = (object.min[0] + object.max[0]) / 2;
+    const z = (object.min[2] + object.max[2]) / 2;
+    const collider = {
+      x,
+      z,
+      halfX: (object.max[0] - object.min[0]) / 2,
+      halfZ: (object.max[2] - object.min[2]) / 2,
+      bottom: object.min[1] - FLOOR_TOP,
+      top: object.max[1] - FLOOR_TOP,
+    };
+    if (collider.halfX <= 0 || collider.halfZ <= 0 || collider.top <= 0) return;
+    colliders.push(collider);
+    raycastBlockers.push({
+      min: object.min.slice(),
+      max: object.max.slice(),
+    });
+  });
 
   // marcador da fonte de luz (objeto animado: orbita e gira) — sem iluminação
   lamp = createObject([0, 4, 0], [0.35, 0.35, 0.35], 0xfff2a0, { unlit: true });
@@ -266,10 +320,29 @@ function ensureActors() {
     }
 
     const mesh = state.playerMeshes.get(player.id);
-    if (player.id !== state.localPlayerId
-      || state.resetLocalPosition
-      || (state.currentState?.phase !== 'seek' && state.currentState?.role === 'seeker')) {
-      mesh.pos = [player.position.x, FLOOR_TOP + 1.21 / 2, player.position.z];
+    const isLocal = player.id === state.localPlayerId;
+    const jumpHeight = Number.isFinite(player.position.y) ? player.position.y : 0;
+    const targetPos = [
+      player.position.x,
+      FLOOR_TOP + 1.21 / 2 + jumpHeight,
+      player.position.z,
+    ];
+    const resetLocalPosition = state.resetLocalPosition
+      || (state.currentState?.phase !== 'seek' && state.currentState?.role === 'seeker');
+    if (isLocal && resetLocalPosition) {
+      mesh.pos = targetPos;
+    } else if (isLocal) {
+      const positionDrift = Math.hypot(
+        mesh.pos[0] - player.position.x,
+        mesh.pos[2] - player.position.z,
+      );
+      if (positionDrift > 0.5) {
+        mesh.pos[0] = player.position.x;
+        mesh.pos[2] = player.position.z;
+      }
+    } else {
+      if (!mesh.targetPos || state.resetLocalPosition) mesh.pos = targetPos.slice();
+      mesh.targetPos = targetPos;
     }
     mesh.color = rgb(player.role === 'seeker' ? '#f5d142' : '#c084fc');
     mesh.rotY = player.rotationY || 0;
@@ -282,9 +355,23 @@ function ensureActors() {
   state.resetLocalPosition = false;
 }
 
+function updateInterpolatedPlayers(deltaTime) {
+  const smoothing = 1 - Math.exp(-48 * deltaTime);
+  const interpolate = (mesh) => {
+    if (!mesh?.targetPos) return;
+    for (let axis = 0; axis < 3; axis += 1) {
+      mesh.pos[axis] += (mesh.targetPos[axis] - mesh.pos[axis]) * smoothing;
+    }
+  };
+  state.playerMeshes.forEach((mesh, playerId) => {
+    if (playerId !== state.localPlayerId) interpolate(mesh);
+  });
+  FAMILY.forEach((member) => interpolate(state.familyMeshes[member]));
+}
+
 function ensureFamilyMeshes() {
   FAMILY.forEach((member) => {
-        if (!state.familyMeshes[member]) {
+    if (!state.familyMeshes[member]) {
       state.familyMeshes[member] = createCube(FAMILY_COLORS[member], member, 1.21);
     }
 
@@ -292,10 +379,25 @@ function ensureFamilyMeshes() {
     mesh.rotY = 0;
     mesh.rotX = 0;
     const familyMember = state.currentState?.family?.[member];
-    mesh.visible = Boolean(familyMember?.confirmed && !familyMember.found);
-    if (mesh.visible) {
-      mesh.pos = [familyMember.position.x, FLOOR_TOP + 1.21 / 2, familyMember.position.z];
+    const locallyControlled = state.controllingCharacter
+      && state.currentState?.role === 'hider'
+      && state.currentState?.currentCharacter === member;
+    mesh.visible = Boolean(familyMember?.confirmed && !familyMember.found && !locallyControlled);
+    if (!mesh.visible) {
+      mesh.targetPos = null;
+      return;
     }
+
+    const jumpHeight = Number.isFinite(familyMember.position.y) ? familyMember.position.y : 0;
+    const targetPos = [
+      familyMember.position.x,
+      FLOOR_TOP + 1.21 / 2 + jumpHeight,
+      familyMember.position.z,
+    ];
+    if (state.currentState?.phase !== 'seek' || !mesh.targetPos) {
+      mesh.pos = targetPos.slice();
+    }
+    mesh.targetPos = targetPos;
   });
 }
 
@@ -330,24 +432,33 @@ function updateHud() {
 
   const roleText = currentState.role === 'hider' ? 'Escondedor'
     : currentState.role === 'seeker' ? 'Procurador' : 'Aguardando';
-  const phaseText = currentState.phase === 'waiting' ? 'Aguardando jogadores'
+  const phaseText = currentState.phase === 'lobby' ? 'Lobby'
     : currentState.phase === 'roleReveal' ? 'Sorteio'
-      : currentState.phase === 'hide' ? 'Esconder'
-        : currentState.phase === 'seek' ? 'Procurar' : 'Partida encerrada';
+      : currentState.phase === 'characterSelect' ? 'Escolha de personagem'
+        : currentState.phase === 'hide' ? 'Esconder'
+          : currentState.phase === 'seek' ? 'Procurar' : 'Partida encerrada';
 
-  let objective = currentState.phase === 'waiting'
-    ? `Jogadores conectados: ${currentState.playerCount}/2`
+  let objective = currentState.phase === 'lobby'
+    ? `Jogadores conectados: ${currentState.playerCount}/4`
     : 'Aguarde a próxima fase.';
   if (currentState.phase === 'hide' && currentState.role === 'hider') {
     objective = currentState.currentCharacter
-      ? `Esconda o ${FAMILY_LABELS[currentState.currentCharacter]}.`
-      : 'Escolha qual personagem deseja esconder.';
+      ? `Posicione e esconda o ${FAMILY_LABELS[currentState.currentCharacter]}.`
+      : 'Aguarde a confirmação.';
+  } else if (currentState.phase === 'characterSelect' && currentState.role === 'hider') {
+    objective = currentState.characterReady
+      ? 'Aguarde os outros escondedores escolherem seus personagens.'
+      : 'Escolha e confirme o personagem que você vai controlar.';
+  } else if (currentState.phase === 'characterSelect' && currentState.role === 'seeker') {
+    objective = 'Aguarde os escondedores escolherem seus personagens.';
   } else if (currentState.phase === 'hide' && currentState.role === 'seeker') {
     objective = 'Aguarde do lado de fora da casa.';
   } else if (currentState.phase === 'seek' && currentState.role === 'seeker') {
-    objective = `Encontrados: ${currentState.foundCount}/3`;
+    objective = `Encontrados: ${currentState.foundCount}/${currentState.assignedCount || 3}`;
   } else if (currentState.phase === 'seek' && currentState.role === 'hider') {
-    objective = 'Os personagens estão escondidos.';
+    objective = state.controllingCharacter
+      ? 'W/A/S/D para mover seu personagem · E confirma e volta ao procurador.'
+      : `Pressione M para movimentar ${FAMILY_LABELS[currentState.currentCharacter] || 'seu personagem'} durante a procura.`;
   } else if (currentState.phase === 'finished') {
     objective = currentState.winner === 'seeker' ? 'Vitória do procurador!' : 'Vitória do escondedor!';
   }
@@ -359,21 +470,30 @@ function updateHud() {
   timerLine.textContent = currentState.phase === 'hide'
     && currentState.role === 'hider'
     && !currentState.currentCharacter
-    ? 'Tempo: começa após escolher'
+    ? 'Tempo: aguardando posição'
     : `Tempo: ${minutes}:${String(seconds).padStart(2, '0')}`;
   objectiveLine.textContent = objective;
   crosshair.style.display = currentState.phase === 'seek' && currentState.role === 'seeker'
     ? 'block' : 'none';
-  const selectingCharacter = currentState.phase === 'hide'
+  const selectingCharacter = currentState.phase === 'characterSelect'
     && currentState.role === 'hider'
-    && !currentState.currentCharacter;
+    && !currentState.characterReady;
   characterPicker.classList.toggle('hidden', !selectingCharacter);
   characterPicker.querySelectorAll('button[data-character]').forEach((button) => {
-    button.disabled = Boolean(currentState.family[button.dataset.character]?.confirmed);
+    const usedByOther = (currentState.players || []).some((player) =>
+      player.id !== currentState.currentPlayerId
+      && player.selectedCharacter === button.dataset.character,
+    );
+    button.disabled = usedByOther;
+    button.classList.toggle('selected', currentState.selectedCharacter === button.dataset.character);
   });
 
   if (currentState.phase === 'roleReveal') {
     setBanner(`Sorteio concluído: você será ${roleText.toLowerCase()}!`);
+  } else if (currentState.phase === 'seek' && currentState.role === 'hider') {
+    setBanner(state.controllingCharacter
+      ? 'Você está controlando seu personagem. Pressione E para confirmar e voltar a observar.'
+      : 'Pressione M para movimentar seu personagem escondido.');
   } else {
     setBanner(currentState.message || '');
   }
@@ -384,15 +504,14 @@ function updateLobby() {
   const currentState = state.currentState;
   if (!currentState) return;
 
-  const isWaiting = currentState.phase === 'waiting';
+  const isWaiting = currentState.phase === 'lobby';
   const isRevealing = currentState.phase === 'roleReveal';
   lobbyOverlay.classList.toggle('hidden', !isWaiting && !isRevealing);
-  lobbyPlayers.textContent = `Jogadores: ${currentState.playerCount}/2`;
+  lobbyPlayers.textContent = `Jogadores: ${currentState.playerCount}/4`;
 
   if (isWaiting) {
-    lobbyMessage.textContent = currentState.playerCount < 2
-      ? 'Aguardando outro jogador para iniciar...'
-      : 'Preparando o sorteio...';
+    const readyCount = (currentState.players || []).filter((player) => player.ready).length;
+    lobbyMessage.textContent = `Todos confirmem com E e depois Enter para sortear o procurador. Prontos: ${readyCount}/${currentState.playerCount}`;
     rouletteWheel.classList.add('stopped');
     rouletteText.textContent = 'AGUARDANDO';
     rouletteResult.textContent = '';
@@ -417,10 +536,30 @@ function updateLobby() {
 }
 
 function openConfirmationDialog() {
-  if (state.currentState?.phase !== 'hide'
+  const phase = state.currentState?.phase;
+  if (phase === 'lobby') {
+    if (state.currentState?.lobbyReady) return;
+  } else if (phase === 'characterSelect') {
+    if (state.currentState?.role !== 'hider' || !state.currentState?.currentCharacter
+      || state.currentState?.characterReady) return;
+  } else if (phase !== 'hide'
     || state.currentState.role !== 'hider'
     || !state.currentState.currentCharacter) {
     return;
+  }
+  const title = document.getElementById('confirmTitle');
+  const message = document.getElementById('confirmMessage');
+  if (title) {
+    title.textContent = phase === 'lobby' ? 'Confirmar início do sorteio'
+      : phase === 'characterSelect' ? 'Confirmar personagem' : 'Confirmar esconderijo';
+  }
+  confirmBtn.textContent = 'Enter — Confirmar';
+  if (message) {
+    message.textContent = phase === 'lobby'
+      ? 'Confirmar que está pronto para iniciar o sorteio do procurador?'
+      : phase === 'characterSelect'
+        ? `Você será ${FAMILY_LABELS[state.currentState.currentCharacter]}. Confirmar escolha?`
+        : 'Deseja confirmar o esconderijo deste personagem?';
   }
   confirmDialog.classList.remove('hidden');
   state.pendingHideConfirmation = true;
@@ -432,6 +571,20 @@ function closeConfirmationDialog() {
   state.pendingHideConfirmation = false;
 }
 
+function confirmLobbyReady() {
+  if (!state.pendingHideConfirmation || state.currentState?.phase !== 'lobby'
+    || state.socket?.readyState !== WebSocket.OPEN) return;
+  state.socket.send(JSON.stringify({ type: 'confirmLobbyReady' }));
+  closeConfirmationDialog();
+}
+
+function confirmCharacterSelection() {
+  if (!state.pendingHideConfirmation || state.currentState?.phase !== 'characterSelect'
+    || state.socket?.readyState !== WebSocket.OPEN) return;
+  state.socket.send(JSON.stringify({ type: 'confirmCharacterSelection' }));
+  closeConfirmationDialog();
+}
+
 function confirmHide() {
   if (!state.pendingHideConfirmation || state.currentState?.role !== 'hider'
     || state.socket?.readyState !== WebSocket.OPEN) {
@@ -441,7 +594,7 @@ function confirmHide() {
   if (localMesh) {
     state.socket.send(JSON.stringify({
       type: 'playerState',
-      payload: { x: localMesh.pos[0], z: localMesh.pos[2], rotationY: localMesh.rotY },
+      payload: { x: localMesh.pos[0], z: localMesh.pos[2], y: state.jumpHeight, rotationY: localMesh.rotY },
     }));
   }
   state.socket.send(JSON.stringify({ type: 'confirmHide' }));
@@ -449,18 +602,13 @@ function confirmHide() {
 }
 
 function selectCharacter(member) {
-  if (state.currentState?.phase !== 'hide'
-    || state.currentState.role !== 'hider'
-    || state.currentState.currentCharacter
-    || state.currentState.family[member]?.confirmed
-    || state.socket?.readyState !== WebSocket.OPEN) {
-    return;
+  if (state.socket?.readyState !== WebSocket.OPEN) return;
+  if (state.currentState?.phase === 'characterSelect') {
+    state.socket.send(JSON.stringify({
+      type: 'selectCharacter',
+      payload: { member },
+    }));
   }
-
-  state.socket.send(JSON.stringify({
-    type: 'selectCharacter',
-    payload: { member },
-  }));
 }
 
 /* ---------- Movimento / câmera ---------- */
@@ -469,23 +617,170 @@ function canMove() {
   return !state.pendingHideConfirmation
     && ((currentState?.phase === 'hide' && currentState.role === 'hider'
       && Boolean(currentState.currentCharacter))
-      || (currentState?.phase === 'seek' && currentState.role === 'seeker'));
+      || (currentState?.phase === 'seek' && currentState.role === 'seeker')
+      || (currentState?.phase === 'seek' && currentState.role === 'hider'
+        && state.controllingCharacter
+        && Boolean(currentState.currentCharacter)
+        && !currentState.family[currentState.currentCharacter]?.found));
 }
 
 function isObservingSeeker() {
-  return state.currentState?.role === 'hider' && state.currentState.phase === 'seek';
+  return state.currentState?.role === 'hider'
+    && state.currentState.phase === 'seek'
+    && !state.controllingCharacter;
 }
 
-function isBlocked(x, z) {
-  return colliders.some((collider) =>
+function startCharacterControl() {
+  const currentState = state.currentState;
+  const member = currentState?.currentCharacter;
+  const familyMember = currentState?.family?.[member];
+  const localMesh = getLocalMesh();
+  if (currentState?.phase !== 'seek' || currentState.role !== 'hider'
+    || !familyMember?.confirmed || familyMember.found || !localMesh
+    || state.socket?.readyState !== WebSocket.OPEN) {
+    return;
+  }
+
+  const jumpHeight = Number.isFinite(familyMember.position.y) ? familyMember.position.y : 0;
+  localMesh.pos = [
+    familyMember.position.x,
+    FLOOR_TOP + 1.21 / 2 + jumpHeight,
+    familyMember.position.z,
+  ];
+  state.jumpHeight = jumpHeight;
+  state.verticalVelocity = 0;
+  state.grounded = true;
+  state.yaw = state.cameraYaw;
+  localMesh.rotY = state.yaw;
+  state.controllingCharacter = true;
+  state.lastSentPosition = null;
+  state.socket.send(JSON.stringify({ type: 'startCharacterControl' }));
+  ensureFamilyMeshes();
+  updateHud();
+}
+
+function confirmCharacterMove() {
+  if (!state.controllingCharacter || state.currentState?.phase !== 'seek'
+    || state.currentState?.role !== 'hider'
+    || state.socket?.readyState !== WebSocket.OPEN) {
+    return;
+  }
+
+  const localMesh = getLocalMesh();
+  if (localMesh) {
+    const member = state.currentState.currentCharacter;
+    const character = state.currentState.family[member];
+    if (!character) return;
+    state.socket.send(JSON.stringify({
+      type: 'playerState',
+      payload: {
+        x: localMesh.pos[0],
+        z: localMesh.pos[2],
+        y: state.jumpHeight,
+        rotationY: localMesh.rotY,
+      },
+    }));
+    character.position = {
+      x: localMesh.pos[0],
+      y: state.jumpHeight,
+      z: localMesh.pos[2],
+    };
+  }
+  state.socket.send(JSON.stringify({ type: 'confirmCharacterMove' }));
+  state.controllingCharacter = false;
+  state.lastSentPosition = null;
+  ensureFamilyMeshes();
+  updateHud();
+}
+
+function getSupportHeight(x, z, jumpHeight) {
+  let supportHeight = 0;
+  colliders.forEach((collider) => {
+    if (collider.top >= 6) return;
+    const overCollider = Math.abs(x - collider.x) < collider.halfX + playerHalfSize
+      && Math.abs(z - collider.z) < collider.halfZ + playerHalfSize;
+    if (overCollider
+      && collider.top <= jumpHeight + 0.12
+      && collider.top > supportHeight) {
+      supportHeight = collider.top;
+    }
+  });
+  return supportHeight;
+}
+
+function isBlocked(x, z, jumpHeight = state.jumpHeight) {
+  const blockedByScene = colliders.some((collider) =>
     Math.abs(x - collider.x) < collider.halfX + playerHalfSize
-      && Math.abs(z - collider.z) < collider.halfZ + playerHalfSize,
+      && Math.abs(z - collider.z) < collider.halfZ + playerHalfSize
+      && collider.bottom < jumpHeight + PLAYER_HEIGHT
+      && collider.top > jumpHeight + 0.05,
   );
+  if (blockedByScene) return true;
+
+  const currentState = state.currentState;
+  if (currentState?.phase !== 'seek' || currentState.role !== 'seeker') return false;
+
+  const characterHalfSize = playerHalfSize + 1.21 / 2;
+  return FAMILY.some((member) => {
+    const character = currentState.family[member];
+    return character.confirmed && !character.found
+      && Math.abs(x - character.position.x) < characterHalfSize
+      && Math.abs(z - character.position.z) < characterHalfSize;
+  });
 }
 
 function updateMovement(deltaTime) {
   const localMesh = getLocalMesh();
-  if (!localMesh || !canMove()) return;
+  if (!localMesh) return;
+  if (!canMove()) {
+    state.jumpRequested = false;
+    return;
+  }
+
+  const playerBaseY = FLOOR_TOP + 1.21 / 2;
+  const previousSupportHeight = getSupportHeight(
+    localMesh.pos[0],
+    localMesh.pos[2],
+    state.jumpHeight,
+  );
+  state.grounded = Math.abs(state.jumpHeight - previousSupportHeight) <= 0.12;
+
+  if (state.jumpRequested && state.grounded) {
+    state.verticalVelocity = 7.2;
+    state.grounded = false;
+  }
+  state.jumpRequested = false;
+
+  const previousJumpHeight = state.jumpHeight;
+  state.verticalVelocity -= 18 * deltaTime;
+  state.jumpHeight += state.verticalVelocity * deltaTime;
+
+  let supportHeight = getSupportHeight(
+    localMesh.pos[0],
+    localMesh.pos[2],
+    previousJumpHeight,
+  );
+
+  if (state.verticalVelocity <= 0
+    && previousJumpHeight >= supportHeight
+    && state.jumpHeight <= supportHeight) {
+    state.jumpHeight = supportHeight;
+    state.verticalVelocity = 0;
+  } else if (state.jumpHeight < 0) {
+    state.jumpHeight = 0;
+    state.verticalVelocity = 0;
+  }
+  const landedSupportHeight = getSupportHeight(
+    localMesh.pos[0],
+    localMesh.pos[2],
+    state.jumpHeight,
+  );
+  state.grounded = state.verticalVelocity === 0
+    && Math.abs(state.jumpHeight - landedSupportHeight) <= 0.12;
+  localMesh.pos[1] = playerBaseY + state.jumpHeight;
+  if (state.controlledMesh?.visible) {
+    state.controlledMesh.pos = localMesh.pos.slice();
+  }
 
   const forward = Number(keys.has('KeyW') || keys.has('w') || keys.has('ArrowUp'))
     - Number(keys.has('KeyS') || keys.has('s') || keys.has('ArrowDown'));
@@ -513,9 +808,22 @@ function updateMovement(deltaTime) {
   const nextX = clamp(localMesh.pos[0] + dirX * distance, worldBounds.minX, worldBounds.maxX);
   const nextZ = clamp(localMesh.pos[2] + dirZ * distance, worldBounds.minZ, worldBounds.maxZ);
 
-  const stuck = isBlocked(localMesh.pos[0], localMesh.pos[2]);   // saída se estiver preso
-  if (stuck || !isBlocked(nextX, localMesh.pos[2])) localMesh.pos[0] = nextX;
-  if (stuck || !isBlocked(localMesh.pos[0], nextZ)) localMesh.pos[2] = nextZ;
+  if (!isBlocked(nextX, localMesh.pos[2], state.jumpHeight)) localMesh.pos[0] = nextX;
+  if (!isBlocked(localMesh.pos[0], nextZ, state.jumpHeight)) localMesh.pos[2] = nextZ;
+
+  if (state.verticalVelocity <= 0) {
+    const movementSupportHeight = getSupportHeight(
+      localMesh.pos[0],
+      localMesh.pos[2],
+      previousJumpHeight,
+    );
+    if (previousJumpHeight >= movementSupportHeight
+      && state.jumpHeight <= movementSupportHeight) {
+      state.jumpHeight = movementSupportHeight;
+      state.verticalVelocity = 0;
+      state.grounded = true;
+    }
+  }
 
   if (state.controlledMesh?.visible) {
     state.controlledMesh.pos = localMesh.pos.slice();
@@ -524,8 +832,10 @@ function updateMovement(deltaTime) {
 
 function updateCamera(deltaTime) {
   const localMesh = getLocalMesh();
-  const observingSeeker = state.currentState?.role === 'hider'
+  const controllingCharacter = state.controllingCharacter
+    && state.currentState?.role === 'hider'
     && state.currentState.phase === 'seek';
+  const observingSeeker = isObservingSeeker();
   const seekerPlayer = observingSeeker
     ? state.currentState.players?.find((player) => player.role === 'seeker')
     : null;
@@ -539,8 +849,10 @@ function updateCamera(deltaTime) {
     target[2] += followMesh.pos[2];
   }
 
-  const smoothing = 1 - Math.exp(-14 * deltaTime);
-  if (seekerPlayer) {
+  const smoothing = 1 - Math.exp(-28 * deltaTime);
+  if (controllingCharacter) {
+    state.cameraYaw = state.yaw;
+  } else if (seekerPlayer) {
     const desiredYaw = seekerPlayer.rotationY - Math.PI + state.orbitOffset;
     const yawDelta = Math.atan2(
       Math.sin(desiredYaw - state.cameraYaw),
@@ -552,7 +864,7 @@ function updateCamera(deltaTime) {
   }
   state.cameraPitch = state.pitch;
 
-  if (state.currentState?.role === 'seeker') {
+  if (state.currentState?.role === 'seeker' || controllingCharacter) {
     const eye = localMesh
       ? [localMesh.pos[0], localMesh.pos[1] + 0.9, localMesh.pos[2]]
       : target.slice();
@@ -601,8 +913,11 @@ function connectSocket() {
       || (state.lastPhase === 'roleReveal' && nextState.phase === 'hide')) {
       state.resetLocalPosition = true;
       state.lastRoundNumber = nextState.roundNumber;
+      state.jumpHeight = 0;
+      state.verticalVelocity = 0;
     }
     state.currentState = nextState;
+    state.controllingCharacter = Boolean(nextState.controllingCharacter);
     state.lastPhase = nextState.phase;
 
     ensureActors();
@@ -622,13 +937,15 @@ function sendPlayerState() {
   const position = {
     x: localMesh.pos[0],
     z: localMesh.pos[2],
+    y: state.jumpHeight,
     rotationY: localMesh.rotY,
   };
   const moved = !state.lastSentPosition
     || Math.hypot(position.x - state.lastSentPosition.x, position.z - state.lastSentPosition.z) > 0.02
+    || Math.abs(position.y - (state.lastSentPosition.y || 0)) > 0.02
     || Math.abs(position.rotationY - state.lastSentPosition.rotationY) > 0.02;
   const now = performance.now();
-  if (!moved || now - state.lastSentAt < 50) return;
+  if (!moved || now - state.lastSentAt < 33) return;
 
   state.socket.send(JSON.stringify({ type: 'playerState', payload: position }));
   state.lastSentPosition = position;
@@ -698,15 +1015,13 @@ function tryCapture() {
       if (state.currentState.family[member].found || !m?.visible) return;
       const d = [m.pos[0] - o[0], m.pos[1] - o[1], m.pos[2] - o[2]];
       const dist = Math.hypot(d[0], d[1], d[2]);
+      if (dist === 0) return;
       const u = [d[0] / dist, d[1] / dist, d[2] / dist];
       const c = u[0] * camLook[0] + u[1] * camLook[1] + u[2] * camLook[2];
       if (c > bestCos && nearestBlockerT(o, u) >= dist - 0.8) { bestCos = c; hit = member; }
     });
   }
 
-  lastCapture = hit
-    ? `enviado ${hit}`
-    : `sem alvo (parede a ${wallT === Infinity ? '-' : wallT.toFixed(1)})`;
   flashCrosshair(hit ? '#22c55e' : '#ef4444');
 
   if (hit) {
@@ -726,6 +1041,7 @@ function matsFor(o) {
 
 function drawObject(o, isStatic) {
   if (!o.visible) return;
+  const mesh = o.mesh || cubeMesh;
   let mats = o.cache;
   if (!mats) {
     mats = matsFor(o);
@@ -742,7 +1058,8 @@ function drawObject(o, isStatic) {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, textures[o.tex]);
   }
-  gl.drawArrays(gl.TRIANGLES, 0, cubeMesh.count);
+  bindMesh(mesh);
+  gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
 }
 
 function animateObjects() {
@@ -778,6 +1095,19 @@ document.addEventListener('keydown', (event) => {
   keys.add(event.code);
   if (event.key.length === 1) keys.add(event.key.toLowerCase());
   if (event.code.startsWith('Arrow')) event.preventDefault();
+  if (event.code === 'Space') {
+    event.preventDefault();
+    if (!event.repeat) state.jumpRequested = true;
+  }
+
+  if (event.code === 'KeyM'
+    && state.currentState?.phase === 'seek'
+    && state.currentState.role === 'hider'
+    && !state.controllingCharacter) {
+    event.preventDefault();
+    startCharacterControl();
+    return;
+  }
 
   const characterKey = { Digit1: 'pai', Numpad1: 'pai', Digit2: 'mae',
     Numpad2: 'mae', Digit3: 'filho', Numpad3: 'filho' }[event.code];
@@ -787,9 +1117,36 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
-  if ((event.key === 'e' || event.key === 'E') && state.pendingHideConfirmation) {
+  const isConfirmKey = event.code === 'KeyE' || event.key === 'e' || event.key === 'E';
+  if (isConfirmKey && state.currentState?.phase === 'seek'
+    && state.currentState.role === 'hider'
+    && state.controllingCharacter) {
+    event.preventDefault();
+    confirmCharacterMove();
+  } else if (event.code === 'Enter' && state.pendingHideConfirmation) {
+    event.preventDefault();
+    if (state.currentState?.phase === 'lobby') confirmLobbyReady();
+    else if (state.currentState?.phase === 'characterSelect') confirmCharacterSelection();
+    else confirmHide();
+  } else if (isConfirmKey && state.currentState?.phase === 'lobby') {
+    event.preventDefault();
+    if (!state.pendingHideConfirmation) openConfirmationDialog();
+  } else if (isConfirmKey && state.currentState?.phase === 'characterSelect') {
+    event.preventDefault();
+    if (!state.pendingHideConfirmation) openConfirmationDialog();
+  } else if (isConfirmKey && state.pendingHideConfirmation) {
     event.preventDefault();
     confirmHide();
+  } else if (isConfirmKey
+    && state.currentState?.phase === 'hide'
+    && state.currentState.role === 'hider') {
+    event.preventDefault();
+    openConfirmationDialog();
+  } else if (isConfirmKey
+    && state.currentState?.phase === 'seek'
+    && state.currentState.role === 'seeker') {
+    event.preventDefault();
+    tryCapture();
   } else if (event.key === 'Escape' && state.pendingHideConfirmation) {
     event.preventDefault();
     closeConfirmationDialog();
@@ -809,7 +1166,13 @@ window.addEventListener('mousemove', (event) => {
   if (document.pointerLockElement !== canvas) return;
   if (Math.abs(event.movementX) > 300 || Math.abs(event.movementY) > 300) return;
   if (isObservingSeeker()) state.orbitOffset -= event.movementX * 0.0015;
-  else state.yaw -= event.movementX * 0.0015;
+  else {
+    state.yaw -= event.movementX * 0.0015;
+    if (state.controllingCharacter) {
+      const localMesh = getLocalMesh();
+      if (localMesh) localMesh.rotY = state.yaw;
+    }
+  }
   state.pitch = clamp(state.pitch + event.movementY * 0.0012, -MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
 });
 
@@ -829,6 +1192,9 @@ canvas.addEventListener('click', (event) => {
       p?.catch?.(() => canvas.requestPointerLock());
     } catch {
       canvas.requestPointerLock();
+    }
+    if (phase === 'seek' && state.currentState.role === 'seeker') {
+      tryCapture();
     }
     return;
   }
@@ -857,7 +1223,11 @@ canvas.addEventListener('contextmenu', (event) => {
   }
 });
 
-confirmBtn.addEventListener('click', confirmHide);
+confirmBtn.addEventListener('click', () => {
+  if (state.currentState?.phase === 'lobby') confirmLobbyReady();
+  else if (state.currentState?.phase === 'characterSelect') confirmCharacterSelection();
+  else confirmHide();
+});
 cancelBtn.addEventListener('click', closeConfirmationDialog);
 
 characterPicker.addEventListener('click', (event) => {
@@ -874,6 +1244,7 @@ function animate() {
 
   updateMovement(deltaTime);
   sendPlayerState();
+  updateInterpolatedPlayers(deltaTime);
   updateCamera(deltaTime);
   animateObjects();
   updateLobby();
@@ -895,13 +1266,14 @@ function init() {
   const names = Object.keys(TEXTURE_SRC);
   Promise.all([
     fetch(OBJ_SRC).then((r) => { if (!r.ok) throw new Error(`OBJ não encontrado (${OBJ_SRC})`); return r.text(); }),
+    fetch(HOUSE_OBJ_SRC).then((r) => { if (!r.ok) throw new Error(`OBJ não encontrado (${HOUSE_OBJ_SRC})`); return r.text(); }),
     ...names.map((n) => loadImage(TEXTURE_SRC[n])),
   ]).then((res) => {
     const images = {};
-    names.forEach((n, i) => { images[n] = res[i + 1]; });
+    names.forEach((n, i) => { images[n] = res[i + 2]; });
     if (!initGL()) return;
-    configScene(res[0], images);
-    buildHouse();
+    configScene(res[0], res[1], images);
+    buildHouse(res[1]);
     connectSocket();
     requestAnimationFrame(animate);
   }).catch((err) => setBanner(`Erro ao carregar recursos: ${err.message}`));

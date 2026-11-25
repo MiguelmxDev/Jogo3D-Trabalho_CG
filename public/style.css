@@ -134,6 +134,7 @@ html, body {
 }
 
 .picker {
+  z-index: 31;
   top: 20px;
   left: auto;
   right: 20px;
@@ -182,6 +183,11 @@ html, body {
 .characterChoices button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.characterChoices button.selected {
+  background: #2563eb;
+  outline: 2px solid #facc15;
 }
 
 .picker small {
