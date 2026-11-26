@@ -29,15 +29,17 @@ O servidor aceita exatamente dois jogadores. O sorteio acontece quando ambos est
 ## Controles
 
 - W/A/S/D ou setas: movimentação
+- Espaço: pular; é possível aterrissar em móveis e outras superfícies
 - Mouse: controle da câmera
-- Na fase de esconder, escolha Pai/Mãe/Filho no painel ou pelas teclas 1/2/3; os já escondidos ficam indisponíveis
+- Q (escondedor): alternar entre primeira e terceira pessoa durante a fase de esconder ou ao controlar um personagem
+- Na fase de esconder, escolha Pai/Mãe/Filho no painel ou pelas teclas 1/2/3; os já escondidos ficam indisponíveis e os jogadores veem os avatares uns dos outros no mapa
 - Clique esquerdo durante a partida: ocultar o cursor e travá-lo para controlar a câmera
 - Clique direito: abrir confirmação do esconderijo
 - E: confirmar o esconderijo; Esc: cancelar
-- Na procura, clique esquerdo ou E tenta capturar o personagem na mira
+- Na procura, clique esquerdo ou E tenta capturar o personagem na mira a até 4 unidades; o procurador tem 5 tentativas e cada disparo, acertando ou errando, consome uma. Se esgotar as tentativas, os escondedores vencem
 - O procurador colide com personagens ainda não encontrados; a colisão some após a captura
 
-O escondedor acompanha o procurador em terceira pessoa durante a fase de procura. A sala de espera exibe a roleta de sorteio quando os dois jogadores estão conectados.
+O escondedor usa a mesma câmera em primeira pessoa (altura e direção) do procurador enquanto se esconde ou controla um personagem; Q alterna para terceira pessoa. Sem controlar um personagem na fase de procura, acompanha o procurador em terceira pessoa. A sala de espera exibe a roleta de sorteio quando os dois jogadores estão conectados.
 
 ## Arquitetura
 
@@ -48,6 +50,8 @@ O escondedor acompanha o procurador em terceira pessoa durante a fase de procura
 
 ## Observações
 
-- A casa é carregada de `public/models/casa.obj`. O OBJ deve manter o chão e as paredes como objetos separados; as hitboxes retangulares são calculadas por objeto. O chão é identificado pela maior área no plano XZ, e a cobertura não bloqueia o personagem quando ele está abaixo dela.
-- O modelo deve estar orientado com Y para cima e ter as transformações aplicadas no Blender. A casa é renderizada com uma cor sólida; os materiais do MTL não são aplicados.
+- A casa é carregada de `public/models/casa.glb`; materiais base color e imagens incorporadas no GLB são renderizados pelo cliente.
+- Para aliviar o WebGL em computadores menos potentes, as partes da casa fora da câmera não são desenhadas e a resolução interna cai automaticamente quando o FPS fica baixo.
+- As posições remotas são interpoladas com um buffer curto para suavizar variações de latência sem atrasar o movimento local.
+- Os limites para movimento e colisão são calculados a partir das malhas e transformações dos nós do GLB. Cada malha usa uma caixa delimitadora; objetos complexos com vãos podem exigir colisores simplificados próprios.
 - A validação do turno e da fase de captura é feita pelo servidor para manter a partida consistente.

@@ -51,6 +51,9 @@
     </div>
 
     <div id="crosshair" aria-hidden="true"></div>
+    <div id="shotsCounter" class="shots-counter hidden" role="status" aria-live="polite">
+      Tentativas: <span id="shotsRemaining">5</span>/5
+    </div>
 
     <!-- Vertex shader: transformações model/view/projection -->
     <script id="vertex-shader" type="x-shader/x-vertex">
@@ -87,35 +90,43 @@
       uniform float useTex;      // 1.0 = textura, 0.0 = cor sólida
       uniform vec3 solidColor;
       uniform vec2 uvScale;
+      uniform float materialAlpha;
       uniform float unlit;       // 1.0 = sem iluminação (marcador da lâmpada)
       uniform float shininess;
 
-      uniform vec3 lightPos;     // luz pontual móvel
-      uniform vec3 lightColor;
+      uniform vec3 lightPos[3];
+      uniform vec3 lightColor[3];
       uniform vec3 viewPos;
       uniform vec3 sunDir;       // luz direcional fraca (iluminação externa)
 
-      void main()
+      vec3 pointLight(vec3 position, vec3 sourceColor, vec3 base, vec3 N, vec3 V)
       {
-          vec3 base = mix(solidColor, texture2D(tex, vTexCoord * uvScale).rgb, useTex);
-          if(unlit > 0.5) { gl_FragColor = vec4(base, 1.0); return; }
-
-          vec3 N = normalize(vNormal);
-          vec3 L = normalize(lightPos - vWorldPos);
-          vec3 V = normalize(viewPos - vWorldPos);
+          vec3 toLight = position - vWorldPos;
+          float dist = length(toLight);
+          vec3 L = normalize(toLight);
           vec3 R = reflect(-L, N);
-
-          float dist = length(lightPos - vWorldPos);
-          float att = 1.0 / (1.0 + 0.01 * dist * dist);
-
+          float att = 1.0 / (1.0 + 0.025 * dist * dist);
           float diff = max(dot(N, L), 0.0);
           float spec = diff > 0.0 ? pow(max(dot(R, V), 0.0), shininess) : 0.0;
-          float sun = max(dot(N, normalize(sunDir)), 0.0);
+          vec3 radiance = sourceColor * att;
+          return base * radiance * diff * 1.2 + radiance * spec * 0.12;
+      }
 
-          vec3 color = base * (0.35 + 0.25 * sun)           // ambiente + sol
-                     + base * lightColor * diff * att * 1.6   // difusa
-                     + lightColor * spec * att * 0.8;         // especular
-          gl_FragColor = vec4(color, 1.0);
+      void main()
+      {
+          vec4 texel = texture2D(tex, vTexCoord * uvScale);
+          vec3 base = solidColor * mix(vec3(1.0), texel.rgb, useTex);
+          float alpha = materialAlpha * mix(1.0, texel.a, useTex);
+          if(unlit > 0.5) { gl_FragColor = vec4(base, alpha); return; }
+
+          vec3 N = normalize(vNormal);
+          vec3 V = normalize(viewPos - vWorldPos);
+          float sun = max(dot(N, normalize(sunDir)), 0.0);
+          vec3 color = base * (0.42 + 0.07 * sun);
+          color += pointLight(lightPos[0], lightColor[0], base, N, V);
+          color += pointLight(lightPos[1], lightColor[1], base, N, V);
+          color += pointLight(lightPos[2], lightColor[2], base, N, V);
+          gl_FragColor = vec4(color, alpha);
       }
     </script>
 

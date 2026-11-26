@@ -11,6 +11,8 @@ const PORT = process.env.PORT || 3000;
 const FAMILY = ['pai', 'mae', 'filho'];
 const FAMILY_LABELS = { pai: 'Pai', mae: 'Mãe', filho: 'Filho' };
 const MAX_PLAYERS = 4;
+const MAX_SEEKER_SHOTS = 5;
+const CAPTURE_RANGE = 4;
 const ARENA_LIMIT = 25;
 const PLAYER_HALF_SIZE = 0.64;
 const FAMILY_HALF_SIZE = 1.21 / 2;
@@ -56,6 +58,7 @@ class Match {
       characterReady: false,
       controllingCharacter: false,
       ready: false,
+      shotsRemaining: MAX_SEEKER_SHOTS,
       position: { x: 0, y: 0, z: -10 },
       rotationY: 0,
     });
@@ -86,6 +89,7 @@ class Match {
       player.characterReady = false;
       player.controllingCharacter = false;
       player.ready = false;
+      player.shotsRemaining = MAX_SEEKER_SHOTS;
       player.position = { x: 0, y: 0, z: 0 };
       player.rotationY = 0;
     });
@@ -149,6 +153,7 @@ class Match {
       player.selectedCharacter = null;
       player.characterReady = false;
       player.controllingCharacter = false;
+      player.shotsRemaining = MAX_SEEKER_SHOTS;
       player.position = player.role === 'seeker'
         ? { x: -3, y: 0, z: 20 }
         : { x: 0, y: 0, z: -10 };
@@ -280,25 +285,38 @@ class Match {
   handleCapture(playerId, member) {
     if (this.phase !== 'seek') return;
     const player = this.players.get(playerId);
-    if (!player || player.role !== 'seeker' || !FAMILY.includes(member)) return;
-    const familyMember = this.hidden[member];
-    if (!familyMember.confirmed || familyMember.found) return;
+    if (!player || player.role !== 'seeker' || player.shotsRemaining <= 0) return;
 
-    const distance = Math.hypot(
-      player.position.x - familyMember.position.x,
-      player.position.z - familyMember.position.z,
-    );
-    if (distance > 40) return;
+    player.shotsRemaining -= 1;
+    let captured = false;
+    if (FAMILY.includes(member)) {
+      const familyMember = this.hidden[member];
+      if (familyMember.confirmed && !familyMember.found) {
+        const distance = Math.hypot(
+          player.position.x - familyMember.position.x,
+          player.position.z - familyMember.position.z,
+        );
+        if (distance <= CAPTURE_RANGE) {
+          familyMember.found = true;
+          captured = true;
+          const owner = [...this.players.values()].find((entry) => entry.id === familyMember.ownerId);
+          if (owner) owner.controllingCharacter = false;
+          this.message = `Você encontrou ${FAMILY_LABELS[member]}!`;
+        }
+      }
+    }
+    if (!captured) this.message = 'Tentativa perdida!';
 
-    familyMember.found = true;
-    const owner = [...this.players.values()].find((entry) => entry.id === familyMember.ownerId);
-    if (owner) owner.controllingCharacter = false;
-    this.message = `Você encontrou ${FAMILY_LABELS[member]}!`;
     const assigned = FAMILY.filter((name) => this.hidden[name].ownerId);
     if (assigned.every((name) => this.hidden[name].found)) {
       this.phase = 'finished';
       this.winner = 'seeker';
       this.message = 'O procurador venceu!';
+    } else if (player.shotsRemaining === 0) {
+      this.phase = 'finished';
+      this.winner = 'hider';
+      this.players.forEach((entry) => { entry.controllingCharacter = false; });
+      this.message = 'O procurador ficou sem tentativas. Os escondedores venceram!';
     }
     this.broadcastPlayersState();
   }
@@ -360,6 +378,7 @@ class Match {
       timer: remainingTime,
       foundCount,
       assignedCount: assigned.length,
+      shotsRemaining: role === 'seeker' ? player.shotsRemaining : null,
       playerCount: this.players.size,
       family: Object.fromEntries(FAMILY.map((name) => [
         name,
@@ -437,7 +456,7 @@ wss.on('connection', (ws) => {
       if (type === 'confirmLobbyReady') match.confirmLobbyReady(playerId);
       if (type === 'startCharacterControl') match.startCharacterControl(playerId);
       if (type === 'confirmCharacterMove') match.confirmCharacterMove(playerId);
-      if (type === 'capture') match.handleCapture(playerId, payload?.member || data.member);
+      if (type === 'capture') match.handleCapture(playerId, payload?.member ?? data.member);
     } catch (error) {
       console.error('Falha ao processar mensagem do cliente:', error);
     }

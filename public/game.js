@@ -6,10 +6,18 @@ const FAMILY = ['pai', 'mae', 'filho'];
 const FAMILY_LABELS = { pai: 'Pai', mae: 'Mãe', filho: 'Filho' };
 const FAMILY_COLORS = { pai: '#2D6CDF', mae: '#D94D5F', filho: '#2EA76E' };
 const ROLE_REVEAL_SPIN_MS = 2000;
+const MAX_TEXTURE_SIZE = 1024;
+const MAX_SEEKER_SHOTS = 5;
+const CAPTURE_RANGE = 4;
+const FRAME_INTERVAL_MS = 1000 / 60;
+const REMOTE_INTERPOLATION_DELAY_MS = 120;
+const LOCAL_POSITION_RECONCILIATION_THRESHOLD = 2;
+const MAX_RENDER_SCALE = 1.25;
+const MIN_RENDER_SCALE = 0.65;
 
 // Arquivos de recurso (relativos a /public)
 const OBJ_SRC = 'models/cube.obj';
-const HOUSE_OBJ_SRC = 'models/casa.obj';
+const HOUSE_GLB_SRC = 'models/casa.glb';
 const TEXTURE_SRC = { wall: 'textures/wall.svg', wood: 'textures/wood.svg' };
 
 const canvas = document.getElementById('gameCanvas');
@@ -23,6 +31,8 @@ const confirmDialog = document.getElementById('confirmDialog');
 const confirmBtn = document.getElementById('confirmBtn');
 const cancelBtn = document.getElementById('cancelBtn');
 const crosshair = document.getElementById('crosshair');
+const shotsCounter = document.getElementById('shotsCounter');
+const shotsRemaining = document.getElementById('shotsRemaining');
 const characterPicker = document.getElementById('characterPicker');
 const lobbyOverlay = document.getElementById('lobbyOverlay');
 const lobbyMessage = document.getElementById('lobbyMessage');
@@ -38,10 +48,21 @@ let cubeMesh = null;
 let houseMesh = null;
 let activeMesh = null;
 const textures = {};
+let frustumPlanes = [];
+let renderScale = MAX_RENDER_SCALE;
+let fpsSampleStartedAt = 0;
+let fpsSampleFrames = 0;
+let lastRenderScaleChangeAt = 0;
 const camera = { pos: [0, 2, 5], target: [0, 0, 0], fov: 65, aspect: 1, near: 0.1, far: 200 };
 let camLook = [0, 0, -1];
 let projGL = null;
-const light = { pos: [0, 4, 0], color: [1.0, 0.95, 0.8] };
+const POINT_LIGHTS = [
+  { pos: [0, 4, 0], color: [0.65, 0.46, 0.29] },
+  { pos: [-5, 3.5, 0], color: [0.34, 0.24, 0.15] },
+  { pos: [5, 3.5, 0], color: [0.34, 0.24, 0.15] },
+];
+const POINT_LIGHT_POSITIONS = new Float32Array(POINT_LIGHTS.flatMap((light) => light.pos));
+const POINT_LIGHT_COLORS = new Float32Array(POINT_LIGHTS.flatMap((light) => light.color));
 let gameTime = 0;
 let lastFrame = performance.now();
 
@@ -58,11 +79,13 @@ const state = {
   currentState: null,
   playerMeshes: new Map(),
   familyMeshes: {},
+  remoteSnapshots: [],
   controlledMesh: null,
   pendingHideConfirmation: false,
   controllingCharacter: false,
   yaw: 0,
   pitch: 0.25,
+  hiderFirstPerson: true,
   cameraYaw: 0,
   cameraPitch: Math.tanh(0.25) * MAX_CAMERA_PITCH,
   cameraDistance: 4.5,
@@ -86,6 +109,7 @@ const state = {
 const worldBounds = { minX: -14, maxX: 14, minZ: -14, maxZ: 14 };
 const playerHalfSize = 0.64;
 const PLAYER_HEIGHT = 1.21;
+const FIRST_PERSON_EYE_HEIGHT = 0.9;
 let FLOOR_TOP = -0.2;
 
 function clamp(value, min, max) {
@@ -107,6 +131,7 @@ function rgb(c) {
 function initGL() {
   gl = getGL(canvas);
   if (!gl) return false;
+  gl.getExtension('OES_element_index_uint');
 
   const vtxShSrc = document.getElementById('vertex-shader').text;
   const fragShSrc = document.getElementById('frag-shader').text;
@@ -121,8 +146,11 @@ function initGL() {
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
   ['model', 'view', 'proj', 'normalMat', 'tex', 'useTex', 'solidColor', 'uvScale',
-    'unlit', 'shininess', 'lightPos', 'lightColor', 'viewPos', 'sunDir']
+    'materialAlpha',
+    'unlit', 'shininess', 'viewPos', 'sunDir']
     .forEach((name) => { U[name] = gl.getUniformLocation(prog, name); });
+  U.lightPos = gl.getUniformLocation(prog, 'lightPos[0]');
+  U.lightColor = gl.getUniformLocation(prog, 'lightColor[0]');
 
   resize();
   return true;
@@ -130,7 +158,7 @@ function initGL() {
 
 function resize() {
   if (!gl) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, renderScale);
   canvas.width = Math.floor(window.innerWidth * dpr);
   canvas.height = Math.floor(window.innerHeight * dpr);
   gl.viewport(0, 0, canvas.width, canvas.height);
@@ -176,10 +204,95 @@ function createMesh(objText, options) {
   return { buffer, count: parsed.count };
 }
 
+function createGLTFTexture(img, sampler) {
+  if (!img) throw new Error('Uma textura incorporada no GLB não pôde ser decodificada.');
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+
+  const pot = isPOT(img.width) && isPOT(img.height);
+  const requestedWrapS = sampler?.wrapS || 10497;
+  const requestedWrapT = sampler?.wrapT || 10497;
+  const wrap = (value) => value === 33071 ? gl.CLAMP_TO_EDGE
+    : value === 33648 ? gl.MIRRORED_REPEAT : gl.REPEAT;
+  const requestedMin = sampler?.minFilter || 9987;
+  const mipmapped = requestedMin >= 9984 && requestedMin <= 9987;
+  const minFilter = requestedMin === 9728 ? gl.NEAREST
+    : requestedMin === 9729 ? gl.LINEAR
+      : requestedMin === 9984 ? gl.NEAREST_MIPMAP_NEAREST
+        : requestedMin === 9985 ? gl.LINEAR_MIPMAP_NEAREST
+          : requestedMin === 9986 ? gl.NEAREST_MIPMAP_LINEAR
+            : gl.LINEAR_MIPMAP_LINEAR;
+  const magFilter = sampler?.magFilter === 9728 ? gl.NEAREST : gl.LINEAR;
+
+  if (pot) {
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap(requestedWrapS));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap(requestedWrapT));
+    if (mipmapped) gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
+  } else {
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER,
+      mipmapped ? gl.LINEAR : minFilter);
+  }
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magFilter);
+  return texture;
+}
+
+function createGLBMesh(parsed, images) {
+  const gltfTextures = [];
+  const textureCache = new Map();
+  parsed.parts.forEach((part) => {
+    const textureIndex = parsed.materials[part.materialIndex]?.textureIndex;
+    if (textureIndex === null || textureIndex === undefined || gltfTextures[textureIndex]) return;
+
+    const texture = parsed.textures[textureIndex];
+    const sampler = texture.sampler;
+    const key = JSON.stringify([
+      texture.source,
+      sampler?.wrapS,
+      sampler?.wrapT,
+      sampler?.minFilter,
+      sampler?.magFilter,
+    ]);
+    if (!textureCache.has(key)) {
+      const image = texture.source === undefined ? null : images[texture.source];
+      textureCache.set(key, createGLTFTexture(image, sampler));
+    }
+    gltfTextures[textureIndex] = textureCache.get(key);
+  });
+  const parts = parsed.parts.map((part) => {
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, part.data, gl.STATIC_DRAW);
+
+    const indexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, part.indices, gl.STATIC_DRAW);
+
+    const material = parsed.materials[part.materialIndex];
+    return {
+      buffer,
+      indexBuffer,
+      count: part.indices.length,
+      color: material?.color?.slice(0, 3) || [1, 1, 1],
+      alpha: material?.alphaMode === 'BLEND' ? material.color[3] : 1,
+      blend: material?.alphaMode === 'BLEND',
+      texture: material?.textureIndex === null || material?.textureIndex === undefined
+        ? null : gltfTextures[material.textureIndex],
+      bounds: part.bounds,
+    };
+  }).sort((a, b) => Number(a.blend) - Number(b.blend));
+  return { parts };
+}
+
 function bindMesh(mesh) {
   if (activeMesh === mesh) return;
   activeMesh = mesh;
   gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
+  if (mesh.indexBuffer) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indexBuffer);
   const stride = 8 * 4;
   [['position', 3, 0], ['normal', 3, 3 * 4], ['texCoord', 2, 6 * 4]].forEach(([name, size, off]) => {
     const ptr = gl.getAttribLocation(prog, name);
@@ -188,52 +301,11 @@ function bindMesh(mesh) {
   });
 }
 
-function configScene(cubeText, houseText, images) {
+function configScene(cubeText, parsedHouse, houseImages, images) {
   cubeMesh = createMesh(cubeText, { unitBox: true });
-  houseMesh = createMesh(houseText);
+  houseMesh = createGLBMesh(parsedHouse, houseImages);
   Object.keys(images).forEach((name) => { textures[name] = createTexture(images[name]); });
   gl.uniform1i(U.tex, 0);
-}
-
-function getOBJObjectBounds(objText) {
-  const objects = [];
-  let current = null;
-
-  function startObject(name) {
-    if (current && current.vertexCount) objects.push(current);
-    current = {
-      name,
-      min: [Infinity, Infinity, Infinity],
-      max: [-Infinity, -Infinity, -Infinity],
-      vertexCount: 0,
-    };
-  }
-
-  objText.split(/\r?\n/).forEach((line) => {
-    const trimmed = line.trim();
-    const objectMatch = trimmed.match(/^(?:o|g)\s+(.+)/);
-    if (objectMatch) {
-      startObject(objectMatch[1]);
-      return;
-    }
-
-    const vertexMatch = trimmed.match(/^v\s+([-+\deE.]+)\s+([-+\deE.]+)\s+([-+\deE.]+)/);
-    if (!vertexMatch) return;
-    if (!current) startObject('default');
-
-    const vertex = vertexMatch.slice(1).map(Number);
-    if (!vertex.every(Number.isFinite)) {
-      throw new Error(`Vértice inválido no OBJ da casa: ${trimmed}`);
-    }
-    vertex.forEach((value, axis) => {
-      current.min[axis] = Math.min(current.min[axis], value);
-      current.max[axis] = Math.max(current.max[axis], value);
-    });
-    current.vertexCount += 1;
-  });
-
-  if (current && current.vertexCount) objects.push(current);
-  return objects;
 }
 
 /* ---------- Cena ---------- */
@@ -258,9 +330,8 @@ function createObject(pos, scale, color, extra) {
   }, extra || {});
 }
 
-function buildHouse(objText) {
-  const objects = getOBJObjectBounds(objText);
-  if (!objects.length) throw new Error('O OBJ da casa não contém objetos com vértices.');
+function buildHouse(objects) {
+  if (!objects.length) throw new Error('O GLB da casa não contém malhas com vértices.');
 
   const floor = objects.reduce((largest, object) => {
     const area = (object.max[0] - object.min[0]) * (object.max[2] - object.min[2]);
@@ -298,7 +369,7 @@ function buildHouse(objText) {
   });
 
   // marcador da fonte de luz (objeto animado: orbita e gira) — sem iluminação
-  lamp = createObject([0, 4, 0], [0.35, 0.35, 0.35], 0xfff2a0, { unlit: true });
+  lamp = createObject([0, 4, 0], [0.25, 0.25, 0.25], 0xffd49a, { unlit: true });
 }
 
 function createCube(color, member = null, size = 1.1) {
@@ -336,7 +407,7 @@ function ensureActors() {
         mesh.pos[0] - player.position.x,
         mesh.pos[2] - player.position.z,
       );
-      if (positionDrift > 0.5) {
+      if (positionDrift > LOCAL_POSITION_RECONCILIATION_THRESHOLD) {
         mesh.pos[0] = player.position.x;
         mesh.pos[2] = player.position.z;
       }
@@ -346,7 +417,8 @@ function ensureActors() {
     }
     mesh.color = rgb(player.role === 'seeker' ? '#f5d142' : '#c084fc');
     mesh.rotY = player.rotationY || 0;
-    mesh.visible = player.role === 'seeker' && player.id !== state.localPlayerId;
+    mesh.visible = player.id !== state.localPlayerId
+      && (state.currentState?.phase === 'hide' || player.role === 'seeker');
   });
 
   state.playerMeshes.forEach((mesh, playerId) => {
@@ -355,18 +427,121 @@ function ensureActors() {
   state.resetLocalPosition = false;
 }
 
-function updateInterpolatedPlayers(deltaTime) {
-  const smoothing = 1 - Math.exp(-48 * deltaTime);
-  const interpolate = (mesh) => {
-    if (!mesh?.targetPos) return;
-    for (let axis = 0; axis < 3; axis += 1) {
-      mesh.pos[axis] += (mesh.targetPos[axis] - mesh.pos[axis]) * smoothing;
-    }
-  };
-  state.playerMeshes.forEach((mesh, playerId) => {
-    if (playerId !== state.localPlayerId) interpolate(mesh);
+function recordRemoteSnapshot(nextState) {
+  const receivedAt = performance.now();
+  const latest = state.remoteSnapshots[state.remoteSnapshots.length - 1];
+  if (latest && (latest.phase !== nextState.phase
+    || latest.roundNumber !== nextState.roundNumber)) {
+    state.remoteSnapshots.length = 0;
+  }
+
+  state.remoteSnapshots.push({
+    receivedAt,
+    phase: nextState.phase,
+    roundNumber: nextState.roundNumber,
+    players: new Map(nextState.players.map((player) => [
+      player.id,
+      {
+        position: { ...player.position },
+        rotationY: player.rotationY || 0,
+      },
+    ])),
+    family: new Map(FAMILY.map((member) => [
+      member,
+      { ...nextState.family[member].position },
+    ])),
   });
-  FAMILY.forEach((member) => interpolate(state.familyMeshes[member]));
+  while (state.remoteSnapshots.length > 30
+    || (state.remoteSnapshots.length > 2
+      && receivedAt - state.remoteSnapshots[0].receivedAt > 1000)) {
+    state.remoteSnapshots.shift();
+  }
+}
+
+function getRemoteSnapshotPair(renderTime) {
+  const snapshots = state.remoteSnapshots;
+  if (!snapshots.length) return null;
+
+  let before = snapshots[0];
+  let after = before;
+  for (let i = 1; i < snapshots.length; i += 1) {
+    if (snapshots[i].receivedAt >= renderTime) {
+      after = snapshots[i];
+      break;
+    }
+    before = snapshots[i];
+    after = before;
+  }
+  const duration = after.receivedAt - before.receivedAt;
+  const amount = duration > 0
+    ? clamp((renderTime - before.receivedAt) / duration, 0, 1)
+    : 0;
+  return { before, after, amount };
+}
+
+function interpolatePosition(pair, collection, key) {
+  const start = pair.before[collection].get(key);
+  const end = pair.after[collection].get(key);
+  if (!start && !end) return null;
+  const from = start || end;
+  const to = end || start;
+  return {
+    x: from.position ? from.position.x + (to.position.x - from.position.x) * pair.amount
+      : from.x + (to.x - from.x) * pair.amount,
+    y: from.position ? from.position.y + (to.position.y - from.position.y) * pair.amount
+      : from.y + (to.y - from.y) * pair.amount,
+    z: from.position ? from.position.z + (to.position.z - from.position.z) * pair.amount
+      : from.z + (to.z - from.z) * pair.amount,
+  };
+}
+
+function updateInterpolatedPlayers(now) {
+  const pair = getRemoteSnapshotPair(now - REMOTE_INTERPOLATION_DELAY_MS);
+  if (!pair) return;
+
+  state.playerMeshes.forEach((mesh, playerId) => {
+    if (playerId === state.localPlayerId) return;
+    const position = interpolatePosition(pair, 'players', playerId);
+    if (!position) return;
+    mesh.pos = [position.x, FLOOR_TOP + PLAYER_HEIGHT / 2 + position.y, position.z];
+
+    const start = pair.before.players.get(playerId);
+    const end = pair.after.players.get(playerId);
+    const from = start || end;
+    const to = end || start;
+    const yawDelta = Math.atan2(
+      Math.sin(to.rotationY - from.rotationY),
+      Math.cos(to.rotationY - from.rotationY),
+    );
+    mesh.rotY = from.rotationY + yawDelta * pair.amount;
+  });
+  FAMILY.forEach((member) => {
+    const mesh = state.familyMeshes[member];
+    const locallyControlled = state.controllingCharacter
+      && state.currentState?.role === 'hider'
+      && state.currentState?.currentCharacter === member;
+    if (!mesh?.visible) return;
+    if (locallyControlled) {
+      const localMesh = getLocalMesh();
+      if (localMesh) mesh.pos = localMesh.pos.slice();
+      return;
+    }
+    const position = interpolatePosition(pair, 'family', member);
+    if (position) {
+      mesh.pos = [position.x, FLOOR_TOP + PLAYER_HEIGHT / 2 + position.y, position.z];
+    }
+  });
+}
+
+function setFirstPersonCamera(localMesh, fallbackTarget) {
+  const eye = localMesh
+    ? [localMesh.pos[0], localMesh.pos[1] + FIRST_PERSON_EYE_HEIGHT, localMesh.pos[2]]
+    : fallbackTarget.slice();
+  const look = [-Math.sin(state.cameraYaw), -Math.tan(state.cameraPitch), -Math.cos(state.cameraYaw)];
+  camera.pos = eye;
+  camera.target = [eye[0] + look[0], eye[1] + look[1], eye[2] + look[2]];
+  const length = Math.hypot(look[0], look[1], look[2]);
+  camLook = [look[0] / length, look[1] / length, look[2] / length];
 }
 
 function ensureFamilyMeshes() {
@@ -382,7 +557,8 @@ function ensureFamilyMeshes() {
     const locallyControlled = state.controllingCharacter
       && state.currentState?.role === 'hider'
       && state.currentState?.currentCharacter === member;
-    mesh.visible = Boolean(familyMember?.confirmed && !familyMember.found && !locallyControlled);
+    mesh.visible = Boolean(familyMember?.confirmed && !familyMember.found
+      && (!locallyControlled || !state.hiderFirstPerson));
     if (!mesh.visible) {
       mesh.targetPos = null;
       return;
@@ -443,7 +619,7 @@ function updateHud() {
     : 'Aguarde a próxima fase.';
   if (currentState.phase === 'hide' && currentState.role === 'hider') {
     objective = currentState.currentCharacter
-      ? `Posicione e esconda o ${FAMILY_LABELS[currentState.currentCharacter]}.`
+      ? `Posicione e esconda o ${FAMILY_LABELS[currentState.currentCharacter]} · Q alterna a câmera.`
       : 'Aguarde a confirmação.';
   } else if (currentState.phase === 'characterSelect' && currentState.role === 'hider') {
     objective = currentState.characterReady
@@ -457,7 +633,7 @@ function updateHud() {
     objective = `Encontrados: ${currentState.foundCount}/${currentState.assignedCount || 3}`;
   } else if (currentState.phase === 'seek' && currentState.role === 'hider') {
     objective = state.controllingCharacter
-      ? 'W/A/S/D para mover seu personagem · E confirma e volta ao procurador.'
+      ? 'W/A/S/D move · Q alterna a câmera · E confirma e volta ao procurador.'
       : `Pressione M para movimentar ${FAMILY_LABELS[currentState.currentCharacter] || 'seu personagem'} durante a procura.`;
   } else if (currentState.phase === 'finished') {
     objective = currentState.winner === 'seeker' ? 'Vitória do procurador!' : 'Vitória do escondedor!';
@@ -472,6 +648,11 @@ function updateHud() {
     && !currentState.currentCharacter
     ? 'Tempo: aguardando posição'
     : `Tempo: ${minutes}:${String(seconds).padStart(2, '0')}`;
+  const showShotsCounter = currentState.phase === 'seek' && currentState.role === 'seeker';
+  shotsCounter.classList.toggle('hidden', !showShotsCounter);
+  const availableShots = Number.isFinite(currentState.shotsRemaining)
+    ? clamp(currentState.shotsRemaining, 0, MAX_SEEKER_SHOTS) : MAX_SEEKER_SHOTS;
+  shotsRemaining.textContent = String(availableShots);
   objectiveLine.textContent = objective;
   crosshair.style.display = currentState.phase === 'seek' && currentState.role === 'seeker'
     ? 'block' : 'none';
@@ -708,6 +889,36 @@ function getSupportHeight(x, z, jumpHeight) {
   return supportHeight;
 }
 
+function getLandingHeight(x, z, previousHeight, nextHeight) {
+  let supportHeight = previousHeight >= 0 && nextHeight <= 0 ? 0 : -Infinity;
+  colliders.forEach((collider) => {
+    if (collider.top >= 6) return;
+    const overCollider = Math.abs(x - collider.x) < collider.halfX + playerHalfSize
+      && Math.abs(z - collider.z) < collider.halfZ + playerHalfSize;
+    if (overCollider
+      && collider.top <= previousHeight + 0.12
+      && collider.top >= nextHeight - 0.12
+      && collider.top > supportHeight) {
+      supportHeight = collider.top;
+    }
+  });
+  return supportHeight;
+}
+
+function getCeilingHeight(x, z, jumpHeight) {
+  let ceilingHeight = Infinity;
+  colliders.forEach((collider) => {
+    const overCollider = Math.abs(x - collider.x) < collider.halfX + playerHalfSize
+      && Math.abs(z - collider.z) < collider.halfZ + playerHalfSize;
+    if (overCollider
+      && collider.bottom >= jumpHeight + PLAYER_HEIGHT
+      && collider.top > jumpHeight + 0.05) {
+      ceilingHeight = Math.min(ceilingHeight, collider.bottom - PLAYER_HEIGHT);
+    }
+  });
+  return ceilingHeight;
+}
+
 function isBlocked(x, z, jumpHeight = state.jumpHeight) {
   const blockedByScene = colliders.some((collider) =>
     Math.abs(x - collider.x) < collider.halfX + playerHalfSize
@@ -754,14 +965,27 @@ function updateMovement(deltaTime) {
   const previousJumpHeight = state.jumpHeight;
   state.verticalVelocity -= 18 * deltaTime;
   state.jumpHeight += state.verticalVelocity * deltaTime;
+  if (state.verticalVelocity > 0) {
+    const ceilingHeight = getCeilingHeight(
+      localMesh.pos[0],
+      localMesh.pos[2],
+      previousJumpHeight,
+    );
+    if (state.jumpHeight > ceilingHeight) {
+      state.jumpHeight = ceilingHeight;
+      state.verticalVelocity = 0;
+    }
+  }
 
-  let supportHeight = getSupportHeight(
+  let supportHeight = getLandingHeight(
     localMesh.pos[0],
     localMesh.pos[2],
     previousJumpHeight,
+    state.jumpHeight,
   );
 
   if (state.verticalVelocity <= 0
+    && supportHeight >= 0
     && previousJumpHeight >= supportHeight
     && state.jumpHeight <= supportHeight) {
     state.jumpHeight = supportHeight;
@@ -812,12 +1036,14 @@ function updateMovement(deltaTime) {
   if (!isBlocked(localMesh.pos[0], nextZ, state.jumpHeight)) localMesh.pos[2] = nextZ;
 
   if (state.verticalVelocity <= 0) {
-    const movementSupportHeight = getSupportHeight(
+    const movementSupportHeight = getLandingHeight(
       localMesh.pos[0],
       localMesh.pos[2],
       previousJumpHeight,
+      state.jumpHeight,
     );
-    if (previousJumpHeight >= movementSupportHeight
+    if (movementSupportHeight >= 0
+      && previousJumpHeight >= movementSupportHeight
       && state.jumpHeight <= movementSupportHeight) {
       state.jumpHeight = movementSupportHeight;
       state.verticalVelocity = 0;
@@ -842,6 +1068,8 @@ function updateCamera(deltaTime) {
   const followMesh = seekerPlayer
     ? state.playerMeshes.get(seekerPlayer.id) || localMesh
     : localMesh;
+  const hiderActive = state.currentState?.role === 'hider'
+    && (state.currentState.phase === 'hide' || controllingCharacter);
   const target = [0, 0.55, 0];
   if (followMesh) {
     target[0] += followMesh.pos[0];
@@ -864,15 +1092,9 @@ function updateCamera(deltaTime) {
   }
   state.cameraPitch = state.pitch;
 
-  if (state.currentState?.role === 'seeker' || controllingCharacter) {
-    const eye = localMesh
-      ? [localMesh.pos[0], localMesh.pos[1] + 0.9, localMesh.pos[2]]
-      : target.slice();
-    const look = [-Math.sin(state.cameraYaw), -Math.tan(state.cameraPitch), -Math.cos(state.cameraYaw)];
-    camera.pos = eye;
-    camera.target = [eye[0] + look[0], eye[1] + look[1], eye[2] + look[2]];
-    const l = Math.hypot(look[0], look[1], look[2]);
-    camLook = [look[0] / l, look[1] / l, look[2] / l];
+  if (state.currentState?.role === 'seeker'
+    || (hiderActive && state.hiderFirstPerson)) {
+    setFirstPersonCamera(localMesh, target);
     return;
   }
 
@@ -916,6 +1138,7 @@ function connectSocket() {
       state.jumpHeight = 0;
       state.verticalVelocity = 0;
     }
+    recordRemoteSnapshot(nextState);
     state.currentState = nextState;
     state.controllingCharacter = Boolean(nextState.controllingCharacter);
     state.lastPhase = nextState.phase;
@@ -990,7 +1213,8 @@ function flashCrosshair(color) {
 
 function tryCapture() {
   if (state.currentState?.phase !== 'seek' || state.currentState.role !== 'seeker'
-    || state.socket?.readyState !== WebSocket.OPEN) {
+    || state.socket?.readyState !== WebSocket.OPEN
+    || state.currentState.shotsRemaining <= 0) {
     return;
   }
 
@@ -1004,7 +1228,10 @@ function tryCapture() {
     const m = state.familyMeshes[member];
     if (state.currentState.family[member].found || !m?.visible) return;
     const t = rayBox(o, camLook, inflateBox(makeBox(m), 0.15));
-    if (t !== null && t < wallT && t < bestT) { bestT = t; hit = member; }
+    if (t !== null && t <= CAPTURE_RANGE && t < wallT && t < bestT) {
+      bestT = t;
+      hit = member;
+    }
   });
 
   // 2) se errou, aceita o personagem visível mais perto da mira (cone de ~10°)
@@ -1018,15 +1245,17 @@ function tryCapture() {
       if (dist === 0) return;
       const u = [d[0] / dist, d[1] / dist, d[2] / dist];
       const c = u[0] * camLook[0] + u[1] * camLook[1] + u[2] * camLook[2];
-      if (c > bestCos && nearestBlockerT(o, u) >= dist - 0.8) { bestCos = c; hit = member; }
+      if (dist <= CAPTURE_RANGE
+        && c > bestCos
+        && nearestBlockerT(o, u) >= dist - 0.8) {
+        bestCos = c;
+        hit = member;
+      }
     });
   }
 
   flashCrosshair(hit ? '#22c55e' : '#ef4444');
-
-  if (hit) {
-    state.socket.send(JSON.stringify({ type: 'capture', payload: { member: hit } }));
-  }
+  state.socket.send(JSON.stringify({ type: 'capture', payload: { member: hit } }));
 }
 
 /* ---------- Renderização ---------- */
@@ -1039,6 +1268,49 @@ function matsFor(o) {
   return { m: toGL4(m), n: normalMat3(m) };
 }
 
+function multiplyMat4(a, b) {
+  const result = new Float32Array(16);
+  for (let column = 0; column < 4; column += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      result[column * 4 + row] = a[row] * b[column * 4]
+        + a[4 + row] * b[column * 4 + 1]
+        + a[8 + row] * b[column * 4 + 2]
+        + a[12 + row] * b[column * 4 + 3];
+    }
+  }
+  return result;
+}
+
+function extractFrustumPlanes(matrix) {
+  const rows = [
+    [matrix[0], matrix[4], matrix[8], matrix[12]],
+    [matrix[1], matrix[5], matrix[9], matrix[13]],
+    [matrix[2], matrix[6], matrix[10], matrix[14]],
+    [matrix[3], matrix[7], matrix[11], matrix[15]],
+  ];
+  return [
+    rows[3].map((value, i) => value + rows[0][i]),
+    rows[3].map((value, i) => value - rows[0][i]),
+    rows[3].map((value, i) => value + rows[1][i]),
+    rows[3].map((value, i) => value - rows[1][i]),
+    rows[3].map((value, i) => value + rows[2][i]),
+    rows[3].map((value, i) => value - rows[2][i]),
+  ].map((plane) => {
+    const length = Math.hypot(plane[0], plane[1], plane[2]) || 1;
+    return plane.map((value) => value / length);
+  });
+}
+
+function isBoundsVisible(bounds, planes) {
+  if (!bounds) return true;
+  return planes.every(([x, y, z, offset]) => {
+    const px = x >= 0 ? bounds.max[0] : bounds.min[0];
+    const py = y >= 0 ? bounds.max[1] : bounds.min[1];
+    const pz = z >= 0 ? bounds.max[2] : bounds.min[2];
+    return x * px + y * py + z * pz + offset >= 0;
+  });
+}
+
 function drawObject(o, isStatic) {
   if (!o.visible) return;
   const mesh = o.mesh || cubeMesh;
@@ -1049,23 +1321,44 @@ function drawObject(o, isStatic) {
   }
   gl.uniformMatrix4fv(U.model, false, mats.m);
   gl.uniformMatrix3fv(U.normalMat, false, mats.n);
+  gl.uniform1f(U.unlit, o.unlit ? 1 : 0);
+  gl.uniform1f(U.shininess, o.shininess);
+  gl.uniform1f(U.materialAlpha, 1);
+  if (mesh.parts) {
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform2fv(U.uvScale, [1, 1]);
+    mesh.parts.forEach((part) => {
+      if (isStatic && !isBoundsVisible(part.bounds, frustumPlanes)) return;
+      gl.uniform3fv(U.solidColor, part.color);
+      gl.uniform1f(U.useTex, part.texture ? 1 : 0);
+      gl.uniform1f(U.materialAlpha, part.alpha);
+      gl.bindTexture(gl.TEXTURE_2D, part.texture);
+      bindMesh(part);
+      if (part.blend) gl.depthMask(false);
+      gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_INT, 0);
+      if (part.blend) gl.depthMask(true);
+    });
+    return;
+  }
+
   gl.uniform3fv(U.solidColor, o.color);
   gl.uniform1f(U.useTex, o.tex ? 1 : 0);
   gl.uniform2fv(U.uvScale, o.uvScale);
-  gl.uniform1f(U.unlit, o.unlit ? 1 : 0);
-  gl.uniform1f(U.shininess, o.shininess);
   if (o.tex) {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, textures[o.tex]);
   }
   bindMesh(mesh);
-  gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+  if (mesh.indexBuffer) {
+    gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
+  } else {
+    gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+  }
 }
 
 function animateObjects() {
-  // luz fixa no centro da casa, sem translação nem rotação
-  light.pos = [0, 4.0, 0];
-  lamp.pos = light.pos.slice();
+  // Marcador visual da luz principal; as três fontes são estáticas.
+  lamp.pos = POINT_LIGHTS[0].pos.slice();
   lamp.rotY = 0;
   lamp.rotX = 0;
 }
@@ -1076,11 +1369,13 @@ function drawScene() {
   // "up" do professor é um ponto: posição + (0,1,0)
   const view = createCamera(camera.pos, camera.target,
     [camera.pos[0], camera.pos[1] + 1, camera.pos[2]]);
-  gl.uniformMatrix4fv(U.view, false, toGL4(view));
+  const viewGL = toGL4(view);
+  frustumPlanes = extractFrustumPlanes(multiplyMat4(projGL, viewGL));
+  gl.uniformMatrix4fv(U.view, false, viewGL);
   gl.uniformMatrix4fv(U.proj, false, projGL);
   gl.uniform3fv(U.viewPos, camera.pos);
-  gl.uniform3fv(U.lightPos, light.pos);
-  gl.uniform3fv(U.lightColor, light.color);
+  gl.uniform3fv(U.lightPos, POINT_LIGHT_POSITIONS);
+  gl.uniform3fv(U.lightColor, POINT_LIGHT_COLORS);
   gl.uniform3fv(U.sunDir, [0.45, 0.85, 0.45]);
 
   staticObjects.forEach((o) => drawObject(o, true));
@@ -1098,6 +1393,15 @@ document.addEventListener('keydown', (event) => {
   if (event.code === 'Space') {
     event.preventDefault();
     if (!event.repeat) state.jumpRequested = true;
+  }
+
+  const hiderCanToggleCamera = state.currentState?.role === 'hider'
+    && (state.currentState.phase === 'hide' || state.controllingCharacter);
+  if (event.code === 'KeyQ' && hiderCanToggleCamera && !event.repeat) {
+    event.preventDefault();
+    state.hiderFirstPerson = !state.hiderFirstPerson;
+    ensureFamilyMeshes();
+    return;
   }
 
   if (event.code === 'KeyM'
@@ -1193,9 +1497,6 @@ canvas.addEventListener('click', (event) => {
     } catch {
       canvas.requestPointerLock();
     }
-    if (phase === 'seek' && state.currentState.role === 'seeker') {
-      tryCapture();
-    }
     return;
   }
 
@@ -1238,18 +1539,49 @@ characterPicker.addEventListener('click', (event) => {
 /* ---------- Loop principal ---------- */
 function animate() {
   const now = performance.now();
-  const deltaTime = Math.min((now - lastFrame) / 1000, 0.033);
-  lastFrame = now;
+  const elapsed = now - lastFrame;
+  if (elapsed < FRAME_INTERVAL_MS * 0.9) {
+    requestAnimationFrame(animate);
+    return;
+  }
+  updateRenderScale(now);
+  const deltaTime = Math.min(elapsed / 1000, 0.033);
+  lastFrame += FRAME_INTERVAL_MS;
+  if (now - lastFrame > FRAME_INTERVAL_MS) lastFrame = now;
   gameTime += deltaTime;
 
   updateMovement(deltaTime);
   sendPlayerState();
-  updateInterpolatedPlayers(deltaTime);
+  updateInterpolatedPlayers(now);
   updateCamera(deltaTime);
   animateObjects();
   updateLobby();
   drawScene();
   requestAnimationFrame(animate);
+}
+
+function updateRenderScale(now) {
+  fpsSampleFrames += 1;
+  const sampleDuration = now - fpsSampleStartedAt;
+  if (sampleDuration < 2000) return;
+
+  const fps = fpsSampleFrames * 1000 / sampleDuration;
+  const cooldownElapsed = now - lastRenderScaleChangeAt >= 3000;
+  let scaleChanged = false;
+  if (cooldownElapsed && fps < 42 && renderScale > MIN_RENDER_SCALE) {
+    renderScale = Math.max(MIN_RENDER_SCALE, renderScale - 0.15);
+    scaleChanged = true;
+  } else if (cooldownElapsed && fps > 57 && renderScale < MAX_RENDER_SCALE) {
+    renderScale = Math.min(MAX_RENDER_SCALE, renderScale + 0.05);
+    scaleChanged = true;
+  }
+  if (scaleChanged) {
+    lastRenderScaleChangeAt = now;
+    resize();
+  }
+
+  fpsSampleStartedAt = now;
+  fpsSampleFrames = 0;
 }
 
 /* ---------- Carregamento de recursos (OBJ + texturas) e início ---------- */
@@ -1262,19 +1594,78 @@ function loadImage(src) {
   });
 }
 
+function decodeGLTFImage(image) {
+  const blob = new Blob([image.data], { type: image.mimeType });
+  if (typeof createImageBitmap === 'function') {
+    return createImageBitmap(blob).then(limitGLTFImageSize);
+  }
+
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      try {
+        resolve(limitGLTFImageSize(img));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error(`Não foi possível decodificar uma textura ${image.mimeType}.`));
+    };
+    img.src = url;
+  });
+}
+
+function limitGLTFImageSize(image) {
+  const largestDimension = Math.max(image.width, image.height);
+  if (largestDimension <= MAX_TEXTURE_SIZE) return image;
+
+  const scale = MAX_TEXTURE_SIZE / largestDimension;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Não foi possível redimensionar uma textura do GLB.');
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  if (typeof image.close === 'function') image.close();
+  return canvas;
+}
+
 function init() {
   const names = Object.keys(TEXTURE_SRC);
   Promise.all([
     fetch(OBJ_SRC).then((r) => { if (!r.ok) throw new Error(`OBJ não encontrado (${OBJ_SRC})`); return r.text(); }),
-    fetch(HOUSE_OBJ_SRC).then((r) => { if (!r.ok) throw new Error(`OBJ não encontrado (${HOUSE_OBJ_SRC})`); return r.text(); }),
+    fetch(HOUSE_GLB_SRC).then((r) => { if (!r.ok) throw new Error(`Modelo não encontrado (${HOUSE_GLB_SRC})`); return r.arrayBuffer(); }),
     ...names.map((n) => loadImage(TEXTURE_SRC[n])),
   ]).then((res) => {
+    const parsedHouse = parseGLB(res[1]);
+    const usedImageIndices = new Set();
+    parsedHouse.parts.forEach((part) => {
+      const textureIndex = parsedHouse.materials[part.materialIndex]?.textureIndex;
+      if (textureIndex === null || textureIndex === undefined) return;
+      const imageIndex = parsedHouse.textures[textureIndex]?.source;
+      if (imageIndex !== undefined) usedImageIndices.add(imageIndex);
+    });
+    return (async () => {
+      const houseImages = new Array(parsedHouse.images.length);
+      for (const imageIndex of usedImageIndices) {
+        const image = parsedHouse.images[imageIndex];
+        if (!image) throw new Error(`Imagem glTF ausente: ${imageIndex}`);
+        houseImages[imageIndex] = await decodeGLTFImage(image);
+      }
+      return { resources: res, parsedHouse, houseImages };
+    })();
+  }).then(({ resources, parsedHouse, houseImages }) => {
     const images = {};
-    names.forEach((n, i) => { images[n] = res[i + 2]; });
+    names.forEach((n, i) => { images[n] = resources[i + 2]; });
     if (!initGL()) return;
-    configScene(res[0], res[1], images);
-    buildHouse(res[1]);
+    configScene(resources[0], parsedHouse, houseImages, images);
+    buildHouse(parsedHouse.bounds);
     connectSocket();
+    fpsSampleStartedAt = performance.now();
     requestAnimationFrame(animate);
   }).catch((err) => setBanner(`Erro ao carregar recursos: ${err.message}`));
 }
