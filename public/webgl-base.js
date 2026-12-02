@@ -99,6 +99,12 @@ function mRotX(a)
     return math.matrix([[1,0,0,0],[0,c,-s,0],[0,s,c,0],[0,0,0,1]]);
 }
 
+function mRotZ(a)
+{
+    var c = Math.cos(a), s = Math.sin(a);
+    return math.matrix([[c,-s,0,0],[s,c,0,0],[0,0,1,0],[0,0,0,1]]);
+}
+
 // math.js é linha-a-linha; WebGL (transpose=false) quer coluna-a-coluna => transpõe.
 function toGL4(m)
 {
@@ -487,6 +493,7 @@ function parseGLB(arrayBuffer)
                 for(var k = 0; k < vertexCount; k++) indexData[k] = k;
             }
             parts.push({
+                name: node.name || mesh.name || "mesh",
                 data: vertexData,
                 indices: indexData,
                 materialIndex: primitive.material === undefined ? -1 : primitive.material,

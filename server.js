@@ -9,15 +9,61 @@ const wss = new WebSocketServer({ server });
 const PORT = process.env.PORT || 3000;
 
 const FAMILY = ['pai', 'mae', 'filho'];
-const FAMILY_LABELS = { pai: 'Pai', mae: 'Mãe', filho: 'Filho' };
+const FAMILY_LABELS = { pai: 'Matthew', mae: 'Lisa', filho: 'James' };
 const MAX_PLAYERS = 4;
 const MAX_SEEKER_SHOTS = 5;
-const CAPTURE_RANGE = 4;
-const ARENA_LIMIT = 25;
-const PLAYER_HALF_SIZE = 0.64;
-const FAMILY_HALF_SIZE = 1.21 / 2;
-const ROLE_REVEAL_DURATION_MS = 3000;
+// Portas dos quartos (as mesmas ids de DOOR_DEFINITIONS no cliente).
+const DOOR_IDS = ['casal', 'filho', 'hospedes'];
+const ARENA_LIMIT = 55;
+const SEEKER_HALF_EXTENTS = [0.193, 0.811];
+const FAMILY_HALF_EXTENTS = [0.501, 0.118];
+const CHARACTER_COLLISION_PADDING = 0.05;
+const SEEKER_MODEL_YAW_OFFSET = Math.PI / 2;
+const SEEKER_HEIGHT = 1.93;
+const FAMILY_HEIGHT = 1.21;
+const ROLE_REVEAL_DURATION_MS = 4500;
 const HIDE_DURATION_MS = 120000;
+// Área interna do lobby (entre as paredes do lobby.glb) e altura máxima de pulo, para
+// alcançar os cubinhos presos nas paredes.
+const LOBBY_BOUNDS = { minX: -3.85, maxX: 16.88, minZ: -12.79, maxZ: 7.67 };
+const LOBBY_MAX_JUMP_HEIGHT = 25;
+const LOBBY_SPAWN_CENTER = { x: 6.7681508, z: -2.6975102 };
+const LOBBY_SPAWN_RADIUS = 3.7;
+
+function randomLobbyColor(players) {
+  const usedColors = new Set([...players.values()].map((player) => player.color));
+  let color;
+  do {
+    const hue = Math.floor(Math.random() * 360);
+    const chroma = 0.78;
+    const secondary = chroma * (1 - Math.abs((hue / 60) % 2 - 1));
+    const sector = Math.floor(hue / 60);
+    const channels = [
+      [chroma, secondary, 0],
+      [secondary, chroma, 0],
+      [0, chroma, secondary],
+      [0, secondary, chroma],
+      [secondary, 0, chroma],
+      [chroma, 0, secondary],
+    ][sector];
+    const offset = 0.11;
+    color = `#${channels.map((channel) => Math.round((channel + offset) * 255)
+      .toString(16).padStart(2, '0')).join('')}`;
+  } while (usedColors.has(color));
+  return color;
+}
+
+function getLobbySpawn(index) {
+  const angle = index * Math.PI * 2 / MAX_PLAYERS;
+  return {
+    position: {
+      x: LOBBY_SPAWN_CENTER.x + Math.sin(angle) * LOBBY_SPAWN_RADIUS,
+      y: 0,
+      z: LOBBY_SPAWN_CENTER.z + Math.cos(angle) * LOBBY_SPAWN_RADIUS,
+    },
+    rotationY: angle + Math.PI / 2,
+  };
+}
 
 class Match {
   constructor() {
@@ -33,6 +79,7 @@ class Match {
     this.movementBroadcastTimer = null;
     this.pendingMovementBroadcast = false;
     this.hidden = this.createHiddenState();
+    this.doors = this.createDoorState();
     this.winner = null;
     this.startLoop();
   }
@@ -40,8 +87,23 @@ class Match {
   createHiddenState() {
     return Object.fromEntries(FAMILY.map((name) => [
       name,
-      { confirmed: false, found: false, ownerId: null, position: { x: 0, y: 0, z: -10 } },
+      {
+        confirmed: false, found: false, ownerId: null, position: { x: 0, y: 0, z: -10 }, rotationY: 0,
+      },
     ]));
+  }
+
+  createDoorState() {
+    return Object.fromEntries(DOOR_IDS.map((id) => [id, { open: false, side: 1 }]));
+  }
+
+  setDoor(playerId, payload) {
+    if (!['hide', 'seek'].includes(this.phase) || !this.players.has(playerId)) return;
+    const door = this.doors[payload?.id];
+    if (!door) return;
+    door.open = Boolean(payload.open);
+    if (door.open) door.side = payload.side === -1 ? -1 : 1;
+    this.broadcastPlayersState();
   }
 
   startLoop() {
@@ -50,17 +112,19 @@ class Match {
 
   registerPlayer(ws) {
     const playerId = `player-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const spawn = getLobbySpawn(this.players.size);
     this.players.set(playerId, {
       id: playerId,
       ws,
+      color: randomLobbyColor(this.players),
       role: null,
       selectedCharacter: null,
       characterReady: false,
       controllingCharacter: false,
       ready: false,
       shotsRemaining: MAX_SEEKER_SHOTS,
-      position: { x: 0, y: 0, z: -10 },
-      rotationY: 0,
+      position: spawn.position,
+      rotationY: spawn.rotationY,
     });
     this.broadcastPlayersState();
     return playerId;
@@ -81,17 +145,21 @@ class Match {
     this.hideTimerEnds = 0;
     this.seekTimerEnds = 0;
     this.hidden = this.createHiddenState();
+    this.doors = this.createDoorState();
     this.winner = null;
     this.message = 'Todos os jogadores devem confirmar para iniciar o sorteio.';
+    let spawnIndex = 0;
     this.players.forEach((player) => {
+      const spawn = getLobbySpawn(spawnIndex);
+      spawnIndex += 1;
       player.role = null;
       player.selectedCharacter = null;
       player.characterReady = false;
       player.controllingCharacter = false;
       player.ready = false;
       player.shotsRemaining = MAX_SEEKER_SHOTS;
-      player.position = { x: 0, y: 0, z: 0 };
-      player.rotationY = 0;
+      player.position = spawn.position;
+      player.rotationY = spawn.rotationY;
     });
     this.broadcastPlayersState();
   }
@@ -144,6 +212,7 @@ class Match {
   startMatch() {
     this.roundNumber += 1;
     this.hidden = this.createHiddenState();
+    this.doors = this.createDoorState();
     this.winner = null;
 
     const ids = [...this.players.keys()];
@@ -154,10 +223,6 @@ class Match {
       player.characterReady = false;
       player.controllingCharacter = false;
       player.shotsRemaining = MAX_SEEKER_SHOTS;
-      player.position = player.role === 'seeker'
-        ? { x: -3, y: 0, z: 20 }
-        : { x: 0, y: 0, z: -10 };
-      player.rotationY = Math.PI;
     });
 
     this.phase = 'roleReveal';
@@ -186,6 +251,7 @@ class Match {
       found: false,
       ownerId: playerId,
       position: { ...player.position },
+      rotationY: Number(player.rotationY) || 0,
     };
     this.message = `${FAMILY_LABELS[member]} foi escondido.`;
     this.advanceHidePhase();
@@ -228,7 +294,21 @@ class Match {
   handlePlayerPosition(playerId, payload) {
     if (!payload) return;
     const player = this.players.get(playerId);
-    if (!player || !['hide', 'seek'].includes(this.phase)) return;
+    if (!player) return;
+    if (this.phase === 'lobby') {
+      if (player.ready) return;
+      const { x, z, y, rotationY } = payload;
+      if (![x, z, rotationY].every((value) => Number.isFinite(Number(value)))) return;
+      player.position = {
+        x: Math.max(LOBBY_BOUNDS.minX, Math.min(LOBBY_BOUNDS.maxX, Number(x))),
+        y: Math.max(0, Math.min(LOBBY_MAX_JUMP_HEIGHT, Number.isFinite(Number(y)) ? Number(y) : 0)),
+        z: Math.max(LOBBY_BOUNDS.minZ, Math.min(LOBBY_BOUNDS.maxZ, Number(z))),
+      };
+      player.rotationY = Number(rotationY);
+      this.scheduleMovementBroadcast();
+      return;
+    }
+    if (!['hide', 'seek'].includes(this.phase)) return;
     const canMoveWhileHiding = this.phase === 'hide' && player.role === 'hider';
     const canMoveWhileSeeking = this.phase === 'seek'
       && (player.role === 'seeker'
@@ -244,7 +324,7 @@ class Match {
       y: Math.max(0, Math.min(10, Number.isFinite(Number(y)) ? Number(y) : 0)),
     };
     if (this.phase === 'seek' && player.role === 'seeker'
-      && this.isBlockedByHiddenCharacter(nextPosition)) return;
+      && this.isBlockedByHiddenCharacter(nextPosition, rotationY)) return;
     const movingCharacter = this.phase === 'seek' && player.role === 'hider'
       ? this.hidden[player.selectedCharacter]
       : null;
@@ -252,7 +332,10 @@ class Match {
       && (!movingCharacter || movingCharacter.found)) return;
     player.position = nextPosition;
     player.rotationY = Number(rotationY);
-    if (movingCharacter) movingCharacter.position = { ...nextPosition };
+    if (movingCharacter) {
+      movingCharacter.position = { ...nextPosition };
+      movingCharacter.rotationY = player.rotationY;
+    }
     if (this.phase === 'seek') this.scheduleMovementBroadcast();
   }
 
@@ -270,15 +353,26 @@ class Match {
     }, delay);
   }
 
-  isBlockedByHiddenCharacter(position) {
-    const collisionDistance = PLAYER_HALF_SIZE + FAMILY_HALF_SIZE;
-    const jumpHeight = Number(position.y) || 0;
+  isBlockedByHiddenCharacter(position, rotationY) {
+    const yaw = Number(rotationY) + SEEKER_MODEL_YAW_OFFSET;
+    const cosYaw = Math.abs(Math.cos(yaw));
+    const sinYaw = Math.abs(Math.sin(yaw));
+    const seekerHalfX = SEEKER_HALF_EXTENTS[0] * cosYaw
+      + SEEKER_HALF_EXTENTS[1] * sinYaw + CHARACTER_COLLISION_PADDING;
+    const seekerHalfZ = SEEKER_HALF_EXTENTS[0] * sinYaw
+      + SEEKER_HALF_EXTENTS[1] * cosYaw + CHARACTER_COLLISION_PADDING;
+    const playerBottom = Number(position.y) || 0;
+    const playerTop = playerBottom + SEEKER_HEIGHT;
     return FAMILY.some((member) => {
       const character = this.hidden[member];
+      const characterBottom = Number(character.position.y) || 0;
+      const characterTop = characterBottom + FAMILY_HEIGHT;
+      if (playerTop <= characterBottom || playerBottom >= characterTop) return false;
       return character.confirmed && !character.found
-        && Math.abs(position.x - character.position.x) < collisionDistance
-        && Math.abs(position.z - character.position.z) < collisionDistance
-        && jumpHeight < 1.2;
+        && Math.abs(position.x - character.position.x)
+          < seekerHalfX + FAMILY_HALF_EXTENTS[0] + CHARACTER_COLLISION_PADDING
+        && Math.abs(position.z - character.position.z)
+          < seekerHalfZ + FAMILY_HALF_EXTENTS[1] + CHARACTER_COLLISION_PADDING;
     });
   }
 
@@ -291,18 +385,13 @@ class Match {
     let captured = false;
     if (FAMILY.includes(member)) {
       const familyMember = this.hidden[member];
+      // Sem limite de distância: se o procurador mirou e acertou, captura.
       if (familyMember.confirmed && !familyMember.found) {
-        const distance = Math.hypot(
-          player.position.x - familyMember.position.x,
-          player.position.z - familyMember.position.z,
-        );
-        if (distance <= CAPTURE_RANGE) {
-          familyMember.found = true;
-          captured = true;
-          const owner = [...this.players.values()].find((entry) => entry.id === familyMember.ownerId);
-          if (owner) owner.controllingCharacter = false;
-          this.message = `Você encontrou ${FAMILY_LABELS[member]}!`;
-        }
+        familyMember.found = true;
+        captured = true;
+        const owner = [...this.players.values()].find((entry) => entry.id === familyMember.ownerId);
+        if (owner) owner.controllingCharacter = false;
+        this.message = `Você encontrou ${FAMILY_LABELS[member]}!`;
       }
     }
     if (!captured) this.message = 'Tentativa perdida!';
@@ -323,6 +412,12 @@ class Match {
 
   tick() {
     if (this.phase === 'roleReveal' && Date.now() - this.roundStartedAt >= ROLE_REVEAL_DURATION_MS) {
+      this.players.forEach((player) => {
+        player.position = player.role === 'seeker'
+          ? { x: -3, y: 0, z: 20 }
+          : { x: 0, y: 0, z: -10 };
+        player.rotationY = Math.PI;
+      });
       this.phase = 'characterSelect';
       this.message = 'Escondedores: escolham e confirmem seus personagens.';
       this.broadcastPlayersState();
@@ -380,11 +475,13 @@ class Match {
       assignedCount: assigned.length,
       shotsRemaining: role === 'seeker' ? player.shotsRemaining : null,
       playerCount: this.players.size,
+      doors: this.doors,
       family: Object.fromEntries(FAMILY.map((name) => [
         name,
         {
           name: FAMILY_LABELS[name],
           position: maySeeLocations ? this.hidden[name].position : { x: 0, y: 0, z: 0 },
+          rotationY: maySeeLocations ? this.hidden[name].rotationY || 0 : 0,
           confirmed: maySeeLocations && this.hidden[name].confirmed,
           found: this.hidden[name].found,
           ownerId: this.hidden[name].ownerId,
@@ -392,6 +489,7 @@ class Match {
       ])),
       players: [...this.players.values()].map((p) => ({
         id: p.id,
+        color: p.color,
         role: p.role,
         selectedCharacter: p.selectedCharacter,
         characterReady: p.characterReady,
@@ -456,6 +554,7 @@ wss.on('connection', (ws) => {
       if (type === 'confirmLobbyReady') match.confirmLobbyReady(playerId);
       if (type === 'startCharacterControl') match.startCharacterControl(playerId);
       if (type === 'confirmCharacterMove') match.confirmCharacterMove(playerId);
+      if (type === 'setDoor') match.setDoor(playerId, payload);
       if (type === 'capture') match.handleCapture(playerId, payload?.member ?? data.member);
     } catch (error) {
       console.error('Falha ao processar mensagem do cliente:', error);

@@ -42,6 +42,39 @@ html, body {
   background: rgba(15, 23, 42, 0.62);
 }
 
+.lobbyOverlay.inWorld {
+  align-items: start;
+  justify-items: end;
+  padding-top: 20px;
+  background: transparent;
+  pointer-events: none;
+}
+
+.lobbyOverlay.inWorld .lobbyCard {
+  width: min(620px, 100%);
+  padding: 14px 22px;
+  border-color: rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.72);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
+}
+
+.lobbyOverlay.inWorld .lobbyCard h1 {
+  margin-bottom: 4px;
+  font-size: clamp(20px, 3vw, 28px);
+}
+
+.lobbyOverlay.inWorld .lobbyCard p {
+  margin: 5px 0;
+  font-size: 14px;
+}
+
+.lobbyOverlay.roleReveal {
+  background:
+    radial-gradient(ellipse at center, rgba(30, 41, 59, 0.72), rgba(2, 6, 23, 0.93)),
+    rgba(2, 6, 23, 0.88);
+  backdrop-filter: blur(5px);
+}
+
 .lobbyOverlay.hidden {
   display: none;
 }
@@ -51,9 +84,18 @@ html, body {
   padding: 28px;
   border: 1px solid rgba(148, 163, 184, 0.5);
   border-radius: 20px;
-  background: rgba(15, 23, 42, 0.96);
+  background: rgba(15, 23, 42, 0.94);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.4);
   text-align: center;
+}
+
+.lobbyOverlay.roleReveal .lobbyCard {
+  border-color: rgba(250, 204, 21, 0.62);
+  box-shadow:
+    0 0 0 1px rgba(250, 204, 21, 0.12),
+    0 0 56px rgba(59, 130, 246, 0.22),
+    0 24px 70px rgba(0, 0, 0, 0.55);
+  animation: revealCard 0.55s ease-out both;
 }
 
 .lobbyCard h1 {
@@ -72,18 +114,29 @@ html, body {
   height: 176px;
   margin: 22px auto 16px;
   place-items: center;
-  border: 5px solid #e2e8f0;
+  border: 5px solid rgba(226, 232, 240, 0.92);
   border-radius: 50%;
   background: #1e293b;
+  box-shadow:
+    0 0 0 8px rgba(148, 163, 184, 0.08),
+    0 0 42px rgba(56, 189, 248, 0.28);
 }
 
 .rouletteWheel::before {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: conic-gradient(#2d6cdf 0deg 180deg, #d94d5f 180deg 360deg);
+  background: conic-gradient(
+    #38bdf8 0deg 60deg,
+    #2563eb 60deg 120deg,
+    #c084fc 120deg 180deg,
+    #fb7185 180deg 240deg,
+    #f97316 240deg 300deg,
+    #facc15 300deg 360deg
+  );
   content: "";
-  animation: rouletteSpin 0.65s linear infinite;
+  animation: rouletteSpin 0.52s cubic-bezier(0.25, 0.7, 0.2, 1) infinite;
+  box-shadow: inset 0 0 20px rgba(15, 23, 42, 0.4);
 }
 
 .rouletteWheel::after {
@@ -100,6 +153,7 @@ html, body {
 
 .rouletteWheel.stopped::before {
   animation: none;
+  filter: saturate(1.2) brightness(1.15);
 }
 
 .rouletteWheel span {
@@ -108,19 +162,29 @@ html, body {
   width: 82px;
   height: 82px;
   place-items: center;
-  border: 3px solid #e2e8f0;
+  border: 3px solid rgba(226, 232, 240, 0.9);
   border-radius: 50%;
-  background: #0f172a;
+  background: radial-gradient(circle at 35% 25%, #334155, #020617 78%);
   color: #fff;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 800;
+  letter-spacing: 0.06em;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.55);
+}
+
+.rouletteWheel.hidden {
+  display: none;
 }
 
 #rouletteResult {
   display: block;
-  min-height: 24px;
+  min-height: 44px;
+  margin: 12px auto;
   color: #facc15;
   white-space: pre-line;
+  line-height: 1.7;
+  font-size: 1.05rem;
+  text-shadow: 0 0 16px rgba(250, 204, 21, 0.35);
 }
 
 #lobbyPlayers {
@@ -130,6 +194,28 @@ html, body {
 @keyframes rouletteSpin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes revealCard {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (max-width: 700px) {
+  .lobbyOverlay.inWorld {
+    justify-items: center;
+    padding: 120px 12px 12px;
+  }
+
+  .lobbyOverlay.inWorld .lobbyCard {
+    width: 100%;
   }
 }
 
