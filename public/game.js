@@ -3039,7 +3039,7 @@ function getCeilingHeight(x, z, jumpHeight) {
    localmente até o alvo. */
 const DOOR_OPEN_ANGLE = Math.PI / 2;
 const DOOR_SPEED = 2.4;          // rad/s
-const DOOR_REACH = 2.6;          // distância máxima jogador -> ponto mirado na porta
+const DOOR_REACH = 4.0;          // distância máxima jogador -> ponto mirado na porta
 const DOOR_PENDING_MS = 800;     // ignora o estado do servidor logo após o clique local
 const DOOR_WALL_THICKNESS = 0.2; // espessura das paredes internas (o batente a cobre)
 const DOOR_FRAME_PARTS = new Set(['door_panel_1', 'door_panel_2', 'door_panel_3']);

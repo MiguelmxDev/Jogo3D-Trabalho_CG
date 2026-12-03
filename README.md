@@ -46,7 +46,7 @@ O servidor aceita de dois a quatro jogadores. No lobby, cada jogador aparece com
 - Clique esquerdo durante a partida: ocultar o cursor e travá-lo para controlar a câmera
 - Clique direito: abrir confirmação do esconderijo
 - E: confirmar o esconderijo; Esc: cancelar
-- Na procura, clique esquerdo ou E tenta capturar o personagem na mira a até 4 unidades; o procurador tem 5 tentativas e cada disparo, acertando ou errando, consome uma. Se esgotar as tentativas, os escondedores vencem
+- Na procura, clique esquerdo ou E tenta capturar o personagem na mira a até 4 unidades; o procurador tem 6 tentativas e cada disparo, acertando ou errando, consome uma. Se esgotar as tentativas, os escondedores vencem
 - Procurador: segurar Shift rasteja só enquanto a tecla estiver pressionada (sem menu de poses e sem agachar); W/S correm para frente/trás, A/D usam a corrida e Espaço pula. Em primeira pessoa a câmera fica à frente do rosto (recua se houver parede) e aparecem o braço direito e a pistola com a animação do corpo; cada disparo dá um recuo na arma e nas mãos e toca um tiro com silenciador (sintetizado com Web Audio, baixo, desligado junto com o botão 🔊)
 - O procurador colide com personagens ainda não encontrados; a colisão some após a captura
 - Matthew, Lisa e James (escondedor): segurar Shift agacha só enquanto a tecla estiver pressionada; antes de confirmar com E, B abre no centro da tela o menu de poses, com o personagem do jogador congelado em cada uma (1 Em pé, 2 Agachado, 3 Deitado), e a pose escolhida fica até ser trocada no menu de novo. Agachado anda a 50% e deitado (rastejando) a 35% da velocidade; só em pé é possível pular

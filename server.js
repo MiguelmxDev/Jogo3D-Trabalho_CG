@@ -11,7 +11,7 @@ const PORT = process.env.PORT || 3000;
 const FAMILY = ['pai', 'mae', 'filho'];
 const FAMILY_LABELS = { pai: 'Matthew', mae: 'Lisa', filho: 'James' };
 const MAX_PLAYERS = 4;
-const MAX_SEEKER_SHOTS = 5;
+const MAX_SEEKER_SHOTS = 6;
 // Portas dos quartos (as mesmas ids de DOOR_DEFINITIONS no cliente).
 const DOOR_IDS = ['casal', 'filho', 'hospedes', 'principal', 'rua'];
 const ARENA_LIMIT = 55;
