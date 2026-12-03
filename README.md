@@ -2,6 +2,15 @@
 
 Projeto multiplayer em navegador para até quatro jogadores, com lobby 3D, sorteio de funções, fase de esconder e fase de procura.
 
+## Equipe
+
+- Davi Dias
+- Miguel Maia Theodorico Valle
+
+## Apresentação
+
+- Slides: https://claude.ai/artifact/NgGxwpJ8bgVHrKFdhdqQKu#slide-3dd33bdac6c2
+
 ## Requisitos
 
 - Node.js 18+

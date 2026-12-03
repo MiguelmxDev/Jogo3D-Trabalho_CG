@@ -3931,6 +3931,10 @@ function updateCamera(deltaTime) {
     target[1] - Math.tan(state.cameraPitch) * cameraPlacement.distance,
     target[2],
   ];
+  // Direção real do olhar em terceira pessoa (holograma, cliques em portas etc.).
+  const look = camera.target.map((value, axis) => value - camera.pos[axis]);
+  const lookLength = Math.hypot(...look) || 1;
+  camLook = look.map((value) => value / lookLength);
 }
 
 function getThirdPersonCameraPosition(target, yaw, distance, height) {
