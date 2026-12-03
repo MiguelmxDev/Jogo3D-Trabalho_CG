@@ -1,4 +1,4 @@
-/* Hide & Seek 3D — WebGL puro + Math.js (sem Three.js).
+/* Kidnapper — WebGL puro + Math.js (sem Three.js).
    Depende de webgl-base.js (getGL, createShader, createProgram,
    createPerspective, createCamera, helpers de matriz e parseOBJ). */
 
@@ -7,15 +7,15 @@ const FAMILY_LABELS = { pai: 'Matthew', mae: 'Lisa', filho: 'James' };
 const FAMILY_COLORS = { pai: '#2D6CDF', mae: '#D94D5F', filho: '#2EA76E' };
 const ROLE_REVEAL_SPIN_MS = 3200;
 const MAX_TEXTURE_SIZE = 1024;
-const MAX_SEEKER_SHOTS = 5;
+const MAX_SEEKER_SHOTS = 6;
 const SEEKER_GLB_SRC = 'models/sequestrador.glb';
 const FAMILY_MODEL_SRC = {
   pai: 'models/matthew.glb',
   mae: 'models/lisa.glb',
   filho: 'models/james.glb',
 };
-const SEEKER_HEIGHT = 2;
-const SEEKER_MODEL_YAW_OFFSET = Math.PI / 2;
+const SEEKER_HEIGHT = 2.2;
+const SEEKER_MODEL_YAW_OFFSET = Math.PI;   // sequestrador.glb novo olha para +Z (como a família)
 // Os modelos da família olham para +Z; a câmera com yaw 0 olha para -Z.
 const FAMILY_MODEL_YAW_OFFSET = Math.PI;
 const FRAME_INTERVAL_MS = 1000 / 60;
@@ -33,11 +33,16 @@ const TEXTURE_SRC = {
   wall: 'textures/wall.svg',
   wood: 'textures/wood.svg',
   muro: 'textures/muro.jpg',
+  grass: 'textures/grama.png',
 };
 // Muros do terreno na casa.glb. O GLB não traz material com imagem para eles, então
 // a textura muro.jpg é aplicada pelo código, com UVs geradas pela posição dos vértices.
 const MURO_PART_NAMES = new Set(['Cube.004', 'Cube.005', 'Cube.006', 'Cube.007', 'Cube.008']);
 const MURO_TILE_SIZE = [3.0, 2.0];
+// Águas do telhado inclinado (caixas finas no casa.glb, sem material). A cumeeira corre
+// ao longo de Z; cada água desce para +X ou -X.
+const ROOF_PART_NAMES = new Set(['Cube.015', 'Cube.016', 'Cube.017']);
+const ROOF_TILE_SIZE = 2.4;   // metros cobertos por uma repetição da textura de telhas
 // Paredes da casa que não seguem o nome "Parede-garagem*" no GLB (térreo, andar de
 // cima e muretas da varanda). Todas são pintadas com HOUSE_WALL_COLOR.
 const HOUSE_WALL_PART_NAMES = new Set([
@@ -46,6 +51,48 @@ const HOUSE_WALL_PART_NAMES = new Set([
   'Cube.012', 'Cube.020', 'Cube.021', 'Cube.022',
 ]);
 const HOUSE_WALL_COLOR = [0.86, 0.83, 0.78];
+// Reboco das paredes (textura procedural wallPlaster): metros cobertos por uma repetição.
+const WALL_TILE_SIZE = [2.0, 2.0];
+// Pisos da casa. O GLB não separa o chão por cômodo (o térreo é o topo do Terreno e o
+// andar de cima é o topo do Telhado.001), então cada piso é um retângulo fino desenhado
+// logo acima dessas superfícies, com UVs em coordenadas de mundo (sem emenda entre
+// retângulos vizinhos). A camada 1 (cerâmica e cimento) fica acima da madeira (camada 0).
+// rect = [xMin, xMax, zMin, zMax], medido nas paredes do casa.glb.
+const FLOOR_TILE_SIZE = { floorWood: 2.0, floorTile: 1.2, floorConcrete: 2.5 };
+const FLOOR_LAYER_OFFSET = [0.008, 0.014];
+const HOUSE_FLOOR_ZONES = [
+  // Térreo: madeira em toda a área interna (salas, quartos, corredor e hall).
+  { texture: 'floorWood', floorY: 1.0, layer: 0, rect: [-5.9, 8.3, -7.9, 7.0] },
+  { texture: 'floorWood', floorY: 1.0, layer: 0, rect: [-5.9, 7.8, 7.0, 12.5] },
+  { texture: 'floorWood', floorY: 1.0, layer: 0, rect: [-5.9, 8.3, 12.5, 14.95] },
+  { texture: 'floorWood', floorY: 1.0, layer: 0, rect: [-0.5, 8.3, 14.95, 16.9] },
+  { texture: 'floorWood', floorY: 1.0, layer: 0, rect: [1.1, 8.3, -10.9, -7.9] },
+  // Térreo: áreas molhadas em cerâmica.
+  { texture: 'floorTile', floorY: 1.0, layer: 1, rect: [3.2, 8.3, -10.9, -6.2] },     // cozinha
+  { texture: 'floorTile', floorY: 1.0, layer: 1, rect: [-4.0, 1.1, -13.4, -7.9] },    // lavanderia
+  { texture: 'floorTile', floorY: 1.0, layer: 1, rect: [-5.9, -0.5, -7.8, -4.2] },    // banheiro social
+  { texture: 'floorTile', floorY: 1.0, layer: 1, rect: [-5.9, -0.5, 5.6, 8.3] },      // banheiro da suíte
+  { texture: 'floorTile', floorY: 1.0, layer: 1, rect: [5.1, 8.3, 12.5, 16.9] },      // banheiro de hóspedes
+  // Térreo: garagem em cimento.
+  { texture: 'floorConcrete', floorY: 1.0, layer: 0, rect: [1.1, 8.4, -16.8, -10.9] },
+  // Andar de cima: madeira, contornando o vão da escada (x -0.39..1.6, z -7.93..-3.37).
+  { texture: 'floorWood', floorY: 5.08, layer: 0, rect: [-5.3, 4.8, -13.0, -7.93] },
+  { texture: 'floorWood', floorY: 5.08, layer: 0, rect: [-5.3, -0.39, -7.93, -3.37] },
+  { texture: 'floorWood', floorY: 5.08, layer: 0, rect: [1.6, 4.8, -7.93, -3.37] },
+  { texture: 'floorWood', floorY: 5.08, layer: 0, rect: [-5.3, 4.8, -3.37, 0.3] },
+  { texture: 'floorWood', floorY: 5.08, layer: 0, rect: [-5.3, 3.5, 0.3, 6.3] },
+];
+// Grama do jardim: só no chão de dentro do muro e fora da casa. Retângulos
+// [xMin, xMax, zMin, zMax] ao redor da casa (x -6,27..8,49, z -16,93..17,16, medidos
+// no telhado do casa.glb), limitados pela face interna dos muros.
+const GARDEN_TILE_SIZE = 2.5;        // metros cobertos por uma repetição do grama.png
+const GARDEN_LAYER_OFFSET = 0.004;   // logo acima do chão do GLB, abaixo dos caminhos de pedra
+const GARDEN_ZONES = [
+  [-24.49, 16.0, -26.76, -16.93],    // fundo (lado da árvore grande)
+  [-24.49, 16.0, 17.16, 24.33],      // frente oposta
+  [-24.49, -6.27, -16.93, 17.16],    // lateral dos fundos da casa
+  [8.49, 16.0, -16.93, 17.16],       // jardim da entrada (até o muro da rua)
+];
 // Divisórias dos boxes dos banheiros: no GLB têm uma textura gerada cheia de ruído e
 // opaca, que destoava das paredes. Viram vidro translúcido (continuam colidindo).
 const HOUSE_GLASS_PART_NAMES = new Set(['Mesh_0.021', 'Mesh_0.001']);
@@ -72,6 +119,26 @@ const lobbyPlayers = document.getElementById('lobbyPlayers');
 const rouletteWheel = document.getElementById('rouletteWheel');
 const rouletteText = document.getElementById('rouletteText');
 const rouletteResult = document.getElementById('rouletteResult');
+const rouletteDisc = document.getElementById('rouletteDisc');
+const roleBanner = document.getElementById('roleBanner');
+const nameTags = document.getElementById('nameTags');
+const nameDialog = document.getElementById('nameDialog');
+const nameInput = document.getElementById('nameInput');
+const resultOverlay = document.getElementById('resultOverlay');
+const resultTitle = document.getElementById('resultTitle');
+const resultWinners = document.getElementById('resultWinners');
+const resultLosers = document.getElementById('resultLosers');
+const PLAYER_NAME_STORAGE_KEY = 'hideSeekPlayerName';
+// O servidor volta ao lobby 2 s após o fim; o resultado continua visível um pouco no lobby.
+const RESULT_VISIBLE_MS = 5000;
+let resultHideTimer = null;
+// projeção * câmera do último quadro, para posicionar os nomes acima dos cubos.
+let lastViewProj = null;
+// Voltas completas antes de parar e curva de desaceleração da roleta.
+const ROULETTE_SPINS = 6;
+const easeOutQuart = (t) => 1 - (1 - Math.min(1, Math.max(0, t))) ** 4;
+// Estado da roleta montada para o sorteio atual (refeita se os jogadores mudarem).
+const roulette = { key: '', slices: [], finalAngle: 0, lastSlice: -1, tickFlip: false, revealed: false };
 
 /* ---------- WebGL ---------- */
 let gl, prog;
@@ -80,7 +147,14 @@ let cubeMesh = null;
 let houseMesh = null;
 let lobbyMesh = null;
 let seekerModelMesh = null;
+let seekerSkeleton = null;       // esqueleto/animações do sequestrador.glb (animador.js)
+let seekerAnimModel = null;
 let familyModelMeshes = {};
+// Personagens com esqueleto e animações (animador.js); null para os estáticos (Lisa).
+const familyAnimModels = {};
+let familySkeletons = {};       // preenchido no init() a partir dos GLBs
+let maxShaderJoints = 0;
+const skinAttribs = { joints: -1, weights: -1, enabled: false };
 let activeMesh = null;
 const textures = {};
 let frustumPlanes = [];
@@ -236,7 +310,6 @@ let gameTime = 0;
 let lastFrame = performance.now();
 
 const keys = new Set();
-const raycastBlockers = [];   // AABBs {min,max}
 const staticObjects = [];     // objetos fixos da casa
 const lobbyObjects = [];
 const lobbyCameraBlockers = [];
@@ -274,13 +347,6 @@ const NON_COLLIDABLE_HOUSE_PARTS = new Set([
   'Mesh_0.017',
   'Mesh_0.018',
   'Mesh_0.019',
-]);
-// Objetos com cavidade (jacuzzi e churrasqueira): colidem pela malha real, então o
-// jogador entra pela abertura mas não atravessa as paredes. Não bloqueiam o raycast
-// por AABB, senão a caixa envolvente esconderia quem está dentro da cavidade.
-const HOLLOW_HOUSE_PARTS = new Set([
-  'Mesh_0.071', // jacuzzi
-  'Mesh_0.074', // churrasqueira
 ]);
 const collisionGrid = new Map();
 const supportGrid = new Map();
@@ -353,6 +419,11 @@ const LOBBY_JUMP_HEIGHT = 5.0;
 const LOBBY_JUMP_SPEED = Math.sqrt(2 * GRAVITY * LOBBY_JUMP_HEIGHT);
 const FIRST_PERSON_EYE_RATIO = 0.92;
 const HIDER_FIRST_PERSON_FORWARD_OFFSET = 0.18;
+// Procurador: olhos um pouco mais altos e mais à frente (as mãos e a pistola ficam
+// mais visíveis e a câmera não fica "dentro" da cabeça).
+const SEEKER_FIRST_PERSON_FORWARD_OFFSET = 1.5;
+const SEEKER_FIRST_PERSON_EYE_RATIO = 1.0
+const FIRST_PERSON_WALL_MARGIN = 0.25;   // distância mínima entre a câmera e a parede
 let FLOOR_TOP = -0.2;
 
 function clamp(value, min, max) {
@@ -365,6 +436,8 @@ function getActorHeight(role) {
 }
 
 function getLocalActorHeight() {
+  const poseHitbox = getLocalPoseHitbox();
+  if (poseHitbox) return poseHitbox.height;
   return getActorHeight(state.currentState?.role);
 }
 
@@ -377,11 +450,9 @@ function getActorCollisionHalfExtents(role) {
 }
 
 function getLocalActorHalfExtents() {
+  const poseHitbox = getLocalPoseHitbox();
+  if (poseHitbox) return [poseHitbox.halfX, poseHitbox.halfZ];
   return getActorCollisionHalfExtents(state.currentState?.role);
-}
-
-function getFamilyCharacterHalfExtents() {
-  return getActorCollisionHalfExtents('hider');
 }
 
 function setBanner(text, visible = true) {
@@ -401,7 +472,12 @@ function initGL() {
   if (!gl) return false;
   gl.getExtension('OES_element_index_uint');
 
-  const vtxShSrc = document.getElementById('vertex-shader').text;
+  // Quantos ossos cabem nos uniforms do vertex shader desta placa (cada mat4 usa 4
+  // vetores; ~24 ficam para as outras matrizes). Modelos com mais ossos que isso são
+  // desenhados parados (pose Idle calculada na CPU).
+  const vertexUniformVectors = gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS);
+  maxShaderJoints = Math.max(1, Math.min(128, Math.floor((vertexUniformVectors - 24) / 4)));
+  const vtxShSrc = `#define MAX_JOINTS ${maxShaderJoints}\n${document.getElementById('vertex-shader').text}`;
   const fragShSrc = document.getElementById('frag-shader').text;
   const vtxShader = createShader(gl, gl.VERTEX_SHADER, vtxShSrc);
   const fragShader = createShader(gl, gl.FRAGMENT_SHADER, fragShSrc);
@@ -417,8 +493,11 @@ function initGL() {
     'materialAlpha',
     'unlit', 'shininess', 'viewPos', 'sunDir', 'sunColor', 'sunIndoor',
     'ambientSky', 'ambientIndoor', 'hemiStrength', 'lightWrap', 'specStrength',
-    'lightFalloff', 'lightCount', 'fogColor', 'fogRange']
+    'lightFalloff', 'lightCount', 'fogColor', 'fogRange', 'useSkin', 'hologram', 'timeSec']
     .forEach((name) => { U[name] = gl.getUniformLocation(prog, name); });
+  U.jointMats = gl.getUniformLocation(prog, 'jointMats[0]');
+  skinAttribs.joints = gl.getAttribLocation(prog, 'joints');
+  skinAttribs.weights = gl.getAttribLocation(prog, 'weights');
   ['lightPos', 'lightColor', 'lightBoxMin', 'lightBoxMax', 'lightRadius',
     'indoorMin', 'indoorMax'].forEach((name) => {
     U[name] = gl.getUniformLocation(prog, `${name}[0]`);
@@ -562,6 +641,14 @@ function createGLBMesh(parsed, images) {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, part.indices, gl.STATIC_DRAW);
 
+    // Ossos e pesos por vértice (só nos personagens animados).
+    let skinBuffer = null;
+    if (part.skin) {
+      skinBuffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, skinBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, part.skin, gl.STATIC_DRAW);
+    }
+
     const material = parsed.materials[part.materialIndex];
     return {
       name: part.name,
@@ -574,9 +661,28 @@ function createGLBMesh(parsed, images) {
       texture: material?.textureIndex === null || material?.textureIndex === undefined
         ? null : gltfTextures[material.textureIndex],
       bounds: part.bounds,
+      skinBuffer,
     };
   }).sort((a, b) => Number(a.blend) - Number(b.blend));
   return { parts };
+}
+
+// Liga/desliga os atributos de osso/peso. Com eles desligados o shader recebe
+// (0,0,0,1) e, como useSkin = 0, nem usa.
+function bindSkinAttributes(part) {
+  if (skinAttribs.joints < 0 || skinAttribs.weights < 0) return;
+  if (part?.skinBuffer) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, part.skinBuffer);
+    gl.enableVertexAttribArray(skinAttribs.joints);
+    gl.vertexAttribPointer(skinAttribs.joints, 4, gl.FLOAT, false, 8 * 4, 0);
+    gl.enableVertexAttribArray(skinAttribs.weights);
+    gl.vertexAttribPointer(skinAttribs.weights, 4, gl.FLOAT, false, 8 * 4, 4 * 4);
+    skinAttribs.enabled = true;
+  } else if (skinAttribs.enabled) {
+    gl.disableVertexAttribArray(skinAttribs.joints);
+    gl.disableVertexAttribArray(skinAttribs.weights);
+    skinAttribs.enabled = false;
+  }
 }
 
 function bindMesh(mesh) {
@@ -637,9 +743,10 @@ function normalizeCharacterModel(parsed, targetHeight) {
 
 // Projeção "caixa": cada face usa as duas coordenadas do plano em que está, então a
 // imagem repete ao longo do muro sem esticar, qualquer que seja o comprimento.
-function applyMuroTextureCoordinates(parsedHouse) {
+// Usada nos muros do terreno e nas paredes da casa.
+function applyBoxTextureCoordinates(parsedHouse, includePart, tileSize) {
   parsedHouse.parts.forEach((part) => {
-    if (!MURO_PART_NAMES.has(part.name)) return;
+    if (!includePart(part.name)) return;
     const { data } = part;
     for (let i = 0; i < data.length; i += 8) {
       const x = data[i];
@@ -657,9 +764,36 @@ function applyMuroTextureCoordinates(parsedHouse) {
       } else {
         u = x; v = y;              // face voltada para ±Z
       }
-      data[i + 6] = u / MURO_TILE_SIZE[0];
-      data[i + 7] = v / MURO_TILE_SIZE[1];
+      data[i + 6] = u / tileSize[0];
+      data[i + 7] = v / tileSize[1];
     }
+  });
+}
+
+// UV das telhas: u ao longo da cumeeira (Z) e v morro abaixo (X, com o sinal da
+// inclinação da água), para as fileiras ficarem paralelas à cumeeira.
+function applyRoofTextureCoordinates(parsedHouse) {
+  parsedHouse.parts.forEach((part) => {
+    if (!ROOF_PART_NAMES.has(part.name)) return;
+    const { data } = part;
+    let downhill = 0;
+    for (let i = 0; i < data.length; i += 8) {
+      if (data[i + 4] > 0.5) downhill += data[i + 3];   // normal da face de cima
+    }
+    const sign = downhill >= 0 ? 1 : -1;
+    for (let i = 0; i < data.length; i += 8) {
+      data[i + 6] = data[i + 2] / ROOF_TILE_SIZE;
+      data[i + 7] = sign * data[i] / ROOF_TILE_SIZE;
+    }
+  });
+}
+
+function applyRoofTexture(mesh) {
+  if (!textures.roofTiles) return;
+  mesh.parts.forEach((part) => {
+    if (!ROOF_PART_NAMES.has(part.name)) return;
+    part.texture = textures.roofTiles;
+    part.color = [1, 1, 1];
   });
 }
 
@@ -673,7 +807,7 @@ function applyMuroTexture(mesh) {
 }
 
 // As paredes vêm do GLB com materiais diferentes (cinza 0.8 no térreo, sem material =
-// branco no andar de cima): todas recebem a mesma cor.
+// branco no andar de cima): todas recebem a mesma cor, multiplicada pelo reboco.
 function isHouseWallPart(name) {
   return /^Parede-garagem/.test(name) || HOUSE_WALL_PART_NAMES.has(name);
 }
@@ -682,7 +816,7 @@ function applyHouseWallColor(mesh) {
   mesh.parts.forEach((part) => {
     if (isHouseWallPart(part.name)) {
       part.color = HOUSE_WALL_COLOR.slice();
-      part.texture = null;
+      part.texture = textures.wallPlaster || null;
     } else if (HOUSE_GLASS_PART_NAMES.has(part.name)) {
       part.color = HOUSE_GLASS_COLOR.slice();
       part.texture = null;
@@ -708,21 +842,95 @@ function configScene(
   parsedDoor,
 ) {
   cubeMesh = createMesh(cubeText, { unitBox: true });
+  // Imagens de TEXTURE_SRC têm prioridade; as procedurais só preenchem o que faltar.
+  const procedural = createProceduralTextureImages();
+  Object.keys(procedural).forEach((name) => { if (!images[name]) images[name] = procedural[name]; });
   Object.keys(images).forEach((name) => { textures[name] = createTexture(images[name]); });
-  applyMuroTextureCoordinates(parsedHouse);
+  applyBoxTextureCoordinates(parsedHouse, (name) => MURO_PART_NAMES.has(name), MURO_TILE_SIZE);
+  applyBoxTextureCoordinates(parsedHouse, isHouseWallPart, WALL_TILE_SIZE);
+  applyRoofTextureCoordinates(parsedHouse);
   houseMesh = createGLBMesh(parsedHouse, houseImages);
   applyMuroTexture(houseMesh);
+  applyRoofTexture(houseMesh);
   applyHouseWallColor(houseMesh);
   doorModel = createDoorModel(parsedDoor);
   lobbyMesh = createGLBMesh(parsedLobby, lobbyImages);
-  normalizeCharacterModel(parsedSeeker, SEEKER_HEIGHT);
+  seekerAnimModel = null;
+  if (seekerSkeleton && seekerSkeleton.primitiveSkins.length === parsedSeeker.parts.length) {
+    // Procurador animado; a pistola (filha da mão direita) vira skin rígida nesse osso.
+    parsedSeeker.parts.forEach((part, index) => {
+      part.skin = seekerSkeleton.primitiveSkins[index];
+      part.rigidJoint = seekerSkeleton.primitiveRigidJoints[index];
+    });
+    const model = new AnimatedCharacterModel(seekerSkeleton, parsedSeeker.parts, {
+      targetHeight: SEEKER_HEIGHT,
+      standHalfWidth: getActorCollisionHalfExtents('seeker')[0],
+    });
+    if (seekerSkeleton.joints.length <= maxShaderJoints) seekerAnimModel = model;
+    else bakeAnimatedPose(model, parsedSeeker.parts);
+  } else {
+    normalizeCharacterModel(parsedSeeker, SEEKER_HEIGHT);
+  }
   seekerModelMesh = createGLBMesh(parsedSeeker, seekerImages);
+  seekerViewModel = seekerAnimModel ? createSeekerViewModel(parsedSeeker) : null;
   familyModelMeshes = {};
   FAMILY.forEach((member) => {
-    normalizeCharacterModel(parsedFamily[member], PLAYER_HEIGHT);
-    familyModelMeshes[member] = createGLBMesh(parsedFamily[member], familyImages[member]);
+    const parsed = parsedFamily[member];
+    const skeleton = familySkeletons[member];
+    familyAnimModels[member] = null;
+    if (skeleton && skeleton.primitiveSkins.length === parsed.parts.length) {
+      // Personagem animado: as posições ficam na pose de ligação e a normalização
+      // (altura 1,21 m, centralizado) entra nas matrizes dos ossos, não nos vértices.
+      parsed.parts.forEach((part, index) => {
+        part.skin = skeleton.primitiveSkins[index];
+        part.rigidJoint = skeleton.primitiveRigidJoints[index];
+      });
+      const model = new AnimatedCharacterModel(skeleton, parsed.parts);
+      if (skeleton.joints.length <= maxShaderJoints) {
+        familyAnimModels[member] = model;
+      } else {
+        console.warn(`${FAMILY_LABELS[member]}: ${skeleton.joints.length} ossos, a placa só aceita ${maxShaderJoints}; sem animação.`);
+        bakeAnimatedPose(model, parsed.parts);
+      }
+    } else {
+      normalizeCharacterModel(parsed, PLAYER_HEIGHT);
+    }
+    familyModelMeshes[member] = createGLBMesh(parsed, familyImages[member]);
   });
   gl.uniform1i(U.tex, 0);
+}
+
+// Plano B para placas com poucos uniforms: deforma a malha na pose Idle uma vez (CPU)
+// e desenha como modelo estático.
+function bakeAnimatedPose(model, parts) {
+  const matrices = model.computeJointMatrices(
+    model.samplePose('idle', 0),
+    model.normalization,
+    new Float32Array(model.skeleton.joints.length * 16),
+  );
+  parts.forEach((part) => {
+    const { data, skin } = part;
+    if (!skin) return;
+    for (let v = 0; v < data.length / 8; v += 1) {
+      const source = data.slice(v * 8, v * 8 + 6);
+      const result = [0, 0, 0, 0, 0, 0];
+      for (let k = 0; k < 4; k += 1) {
+        const weight = skin[v * 8 + 4 + k];
+        if (!weight) continue;
+        const m = skin[v * 8 + k] * 16;
+        for (let axis = 0; axis < 3; axis += 1) {
+          result[axis] += weight * (matrices[m + axis] * source[0] + matrices[m + 4 + axis] * source[1]
+            + matrices[m + 8 + axis] * source[2] + matrices[m + 12 + axis]);
+          result[3 + axis] += weight * (matrices[m + axis] * source[3] + matrices[m + 4 + axis] * source[4]
+            + matrices[m + 8 + axis] * source[5]);
+        }
+      }
+      const normalLength = Math.hypot(result[3], result[4], result[5]) || 1;
+      data.set([result[0], result[1], result[2],
+        result[3] / normalLength, result[4] / normalLength, result[5] / normalLength], v * 8);
+    }
+    part.skin = null;
+  });
 }
 
 /* ---------- Cena ---------- */
@@ -980,6 +1188,44 @@ function getSupportTrianglesAt(x, z, heightCell) {
   return fineCells[fineIndex] || [];
 }
 
+// Alturas mínima e máxima do triângulo dentro do quadrado [x0,x1] x [z0,z1] do plano XZ:
+// recorta o triângulo pelos quatro lados do quadrado (Sutherland-Hodgman), levando a
+// altura junto. Funciona também para triângulos verticais (que viram um segmento em XZ).
+// Retorna null se não sobrar nada (o chamador então usa a faixa inteira).
+function triangleHeightRangeInCell(aX, aY, aZ, bX, bY, bZ, cX, cY, cZ, x0, x1, z0, z1) {
+  const epsilon = 1e-6;
+  let polygon = [[aX, aY, aZ], [bX, bY, bZ], [cX, cY, cZ]];
+  const clip = (axis, limit, keepGreater) => {
+    const inside = (point) => (keepGreater
+      ? point[axis] >= limit - epsilon : point[axis] <= limit + epsilon);
+    const result = [];
+    for (let i = 0; i < polygon.length; i += 1) {
+      const current = polygon[i];
+      const previous = polygon[(i + polygon.length - 1) % polygon.length];
+      const currentInside = inside(current);
+      const previousInside = inside(previous);
+      if (currentInside !== previousInside) {
+        const t = (limit - previous[axis]) / (current[axis] - previous[axis]);
+        result.push(previous.map((value, k) => value + (current[k] - value) * t));
+      }
+      if (currentInside) result.push(current);
+    }
+    polygon = result;
+  };
+  clip(0, x0, true);
+  if (polygon.length) clip(0, x1, false);
+  if (polygon.length) clip(2, z0, true);
+  if (polygon.length) clip(2, z1, false);
+  if (!polygon.length) return null;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  polygon.forEach((point) => {
+    minY = Math.min(minY, point[1]);
+    maxY = Math.max(maxY, point[1]);
+  });
+  return [minY, maxY];
+}
+
 function triangleOverlapsCell(aX, aZ, bX, bZ, cX, cZ, centerX, centerZ, halfSize) {
   const separated = (axisX, axisZ) => {
     const projectionA = aX * axisX + aZ * axisZ;
@@ -1018,6 +1264,12 @@ function indexCollisionTriangle(data, vertexA, vertexB, vertexC) {
     Math.max(aY, bY, cY) / COLLISION_HEIGHT_CELL_SIZE,
   );
 
+  // Triângulo inclinado que atravessa várias alturas: em cada coluna marca só as alturas
+  // por onde ele realmente passa (recorte do triângulo pelo quadrado da coluna). Sem
+  // isso, cada galho da árvore de Natal enchia a coluna do chão até o topo e a árvore
+  // virava um bloco sólido, maior que o desenho, segurando tiros e câmera.
+  const clipHeights = maxHeightCell - minHeightCell > 1;
+
   for (let cellX = minX; cellX <= maxX; cellX += 1) {
     for (let cellZ = minZ; cellZ <= maxZ; cellZ += 1) {
       const centerX = (cellX + 0.5) * COLLISION_CELL_SIZE;
@@ -1026,6 +1278,21 @@ function indexCollisionTriangle(data, vertexA, vertexB, vertexC) {
         aX, aZ, bX, bZ, cX, cZ,
         centerX, centerZ, COLLISION_CELL_SIZE / 2,
       )) continue;
+      let cellMinHeight = minHeightCell;
+      let cellMaxHeight = maxHeightCell;
+      if (clipHeights) {
+        const range = triangleHeightRangeInCell(
+          aX, aY, aZ, bX, bY, bZ, cX, cY, cZ,
+          cellX * COLLISION_CELL_SIZE, (cellX + 1) * COLLISION_CELL_SIZE,
+          cellZ * COLLISION_CELL_SIZE, (cellZ + 1) * COLLISION_CELL_SIZE,
+        );
+        if (range) {
+          cellMinHeight = Math.max(minHeightCell,
+            Math.floor(range[0] / COLLISION_HEIGHT_CELL_SIZE));
+          cellMaxHeight = Math.min(maxHeightCell,
+            Math.floor(range[1] / COLLISION_HEIGHT_CELL_SIZE));
+        }
+      }
       const key = `${cellX},${cellZ}`;
       let occupiedHeights = collisionGrid.get(key);
       if (!occupiedHeights) {
@@ -1034,7 +1301,7 @@ function indexCollisionTriangle(data, vertexA, vertexB, vertexC) {
         );
         collisionGrid.set(key, occupiedHeights);
       }
-      for (let heightCell = minHeightCell; heightCell <= maxHeightCell; heightCell += 1) {
+      for (let heightCell = cellMinHeight; heightCell <= cellMaxHeight; heightCell += 1) {
         occupiedHeights[heightCell - collisionMinHeightCell] = 1;
       }
     }
@@ -1220,24 +1487,73 @@ function buildHouse(parsedHouse, parsedLobby) {
 
   buildCollisionGrid(parsedHouse.parts);
 
+  // Pisos antes da casa: as partes translúcidas (vidro dos boxes) não gravam
+  // profundidade e precisam ser desenhadas por último para aparecer sobre o chão.
+  buildHouseFloors();
+  buildGarden();
   staticObjects.push(createObject([0, 0, 0], [1, 1, 1], 0xc8c4bd, {
     mesh: houseMesh, shininess: 16,
   }));
-
-  objects.forEach((object) => {
-    if (object === floor
-      || NON_COLLIDABLE_HOUSE_PARTS.has(object.name)
-      || HOLLOW_HOUSE_PARTS.has(object.name)) return;
-    raycastBlockers.push({
-      min: object.min.slice(),
-      max: object.max.slice(),
-    });
-  });
 
   buildRoomLamps();
   buildDoors();
   buildLobbySpinner();
   buildLobbyEnvironment(parsedLobby);
+}
+
+// Uma malha por textura de piso, com dois triângulos voltados para cima por retângulo.
+// UV = posição no mundo / tamanho do ladrilho: o desenho continua de um retângulo para
+// o outro. São só visuais: a colisão continua usando o chão do GLB logo abaixo.
+function buildHouseFloors() {
+  const byTexture = new Map();
+  HOUSE_FLOOR_ZONES.forEach((zone) => {
+    if (!byTexture.has(zone.texture)) byTexture.set(zone.texture, []);
+    byTexture.get(zone.texture).push(zone);
+  });
+  byTexture.forEach((zones, textureName) => {
+    if (!textures[textureName]) return;
+    const tile = FLOOR_TILE_SIZE[textureName];
+    const data = new Float32Array(zones.length * 6 * 8);
+    let offset = 0;
+    zones.forEach(({ floorY, layer, rect: [x0, x1, z0, z1] }) => {
+      const y = floorY + FLOOR_LAYER_OFFSET[layer];
+      [[x0, z1], [x1, z1], [x1, z0], [x0, z1], [x1, z0], [x0, z0]].forEach(([x, z]) => {
+        data.set([x, y, z, 0, 1, 0, x / tile, -z / tile], offset);
+        offset += 8;
+      });
+    });
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    staticObjects.push(createObject([0, 0, 0], [1, 1, 1], 0xffffff, {
+      mesh: { buffer, count: zones.length * 6 },
+      tex: textureName,
+      shininess: textureName === 'floorTile' ? 48 : 20,
+    }));
+  });
+}
+
+// Grama: retângulos voltados para cima com UV pela posição no mundo (a textura
+// continua sem emenda de um retângulo para o outro). Só visual: a colisão usa o chão do GLB.
+function buildGarden() {
+  if (!textures.grass) return;
+  const y = FLOOR_TOP + GARDEN_LAYER_OFFSET;
+  const data = new Float32Array(GARDEN_ZONES.length * 6 * 8);
+  let offset = 0;
+  GARDEN_ZONES.forEach(([x0, x1, z0, z1]) => {
+    [[x0, z1], [x1, z1], [x1, z0], [x0, z1], [x1, z0], [x0, z0]].forEach(([x, z]) => {
+      data.set([x, y, z, 0, 1, 0, x / GARDEN_TILE_SIZE, -z / GARDEN_TILE_SIZE], offset);
+      offset += 8;
+    });
+  });
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  staticObjects.push(createObject([0, 0, 0], [1, 1, 1], 0xffffff, {
+    mesh: { buffer, count: GARDEN_ZONES.length * 6 },
+    tex: 'grass',
+    shininess: 6,
+  }));
 }
 
 // Luminária pendente de cada cômodo: fio até o teto, cúpula e lâmpada acesa (sem
@@ -1264,6 +1580,7 @@ function createActorMesh(role) {
   if (role === 'seeker') {
     return createObject([0, 0, 0], [1, 1, 1], 0xffffff, {
       mesh: seekerModelMesh,
+      animator: seekerAnimModel ? new CharacterAnimator(seekerAnimModel) : null,
       actorRole: role,
       modelYawOffset: SEEKER_MODEL_YAW_OFFSET,
     });
@@ -1275,8 +1592,506 @@ function createActorMesh(role) {
 function createFamilyCharacterMesh(member) {
   const mesh = familyModelMeshes[member];
   if (!mesh) throw new Error(`Modelo da personagem ${FAMILY_LABELS[member]} não carregado.`);
-  return createObject([0, 0, 0], [1, 1, 1], 0xffffff, { mesh, member });
+  return createObject([0, 0, 0], [1, 1, 1], 0xffffff, {
+    mesh,
+    member,
+    animator: familyAnimModels[member] ? new CharacterAnimator(familyAnimModels[member]) : null,
+  });
 }
+
+/* ---------- Primeira pessoa do procurador: mãos e pistola ----------
+   Só os triângulos do antebraço e da mão direitos e a pistola do sequestrador.glb,
+   com a mesma animação do corpo, presos à câmera: M = Câmera · T(posição na tela + recuo) ·
+   Rx(recuo) · Ry(giro do modelo + mira) · T(-pistola). São desenhados por último, com o
+   depth buffer limpo, para não atravessarem paredes quando o procurador encosta nelas. */
+// Só o braço direito (o da pistola): o antebraço esquerdo, de apoio, aponta para a
+// câmera na pose Idle e mostraria o corte da manga por dentro.
+const VIEWMODEL_JOINT_PATTERN = /^right(forearm|hand)/;
+const VIEWMODEL_SCREEN_OFFSET = [0.17, -0.2, -0.62];   // pistola: direita, baixo, frente (câmera)
+const VIEWMODEL_ANCHOR_FOLLOW = 0.75;
+const VIEWMODEL_AIM_INWARD = 0.06;      // rad: cano levemente virado para o centro da tela   // quanto do balanço das mãos na animação é cancelado
+const RECOIL_RISE_SECONDS = 0.035;
+const RECOIL_RETURN_SECONDS = 0.12;
+const RECOIL_KICK_BACK = 0.09;
+const RECOIL_KICK_UP = 0.025;
+const RECOIL_PITCH = 0.3;               // rad: o cano sobe no disparo
+let seekerViewModel = null;
+let recoilStartedAt = -Infinity;
+let shotAudioContext = null;
+
+function createSeekerViewModel(parsedSeeker) {
+  const skeleton = seekerAnimModel.skeleton;
+  const allowedJoints = new Set();
+  skeleton.joints.forEach((node, index) => {
+    if (VIEWMODEL_JOINT_PATTERN.test(skeleton.names[node])) allowedJoints.add(index);
+  });
+  let anchorBind = null;
+  let anchorJoint = -1;
+  let barrelBind = null;
+  const parts = [];
+  seekerModelMesh.parts.forEach((meshPart) => {
+    const source = parsedSeeker.parts.find((part) => part.name === meshPart.name);
+    if (!source?.skin) return;
+    let indices = source.indices;
+    if (source.rigidJoint >= 0) {
+      // A pistola inteira; o centro dela é o ponto preso na tela.
+      const min = [Infinity, Infinity, Infinity];
+      const max = [-Infinity, -Infinity, -Infinity];
+      for (let v = 0; v < source.data.length; v += 8) {
+        for (let axis = 0; axis < 3; axis += 1) {
+          min[axis] = Math.min(min[axis], source.data[v + axis]);
+          max[axis] = Math.max(max[axis], source.data[v + axis]);
+        }
+      }
+      anchorBind = min.map((value, axis) => (value + max[axis]) / 2);
+      anchorJoint = source.rigidJoint;
+      // Cano = eixo mais comprido da pistola; o sinal (para onde fica a boca) vem da
+      // distribuição dos vértices (o cabo e o ferrolho concentram mais perto da boca).
+      const sizes = max.map((value, axis) => value - min[axis]);
+      const axis = sizes.indexOf(Math.max(...sizes));
+      let sum = 0;
+      for (let v = 0; v < source.data.length; v += 8) sum += source.data[v + axis];
+      const centroid = sum / (source.data.length / 8);
+      barrelBind = [0, 0, 0];
+      barrelBind[axis] = centroid < anchorBind[axis] ? -1 : 1;
+    } else {
+      // Triângulos cujos três vértices têm como osso principal o antebraço/mão/dedos.
+      const kept = [];
+      const dominant = (vertex) => allowedJoints.has(source.skin[vertex * 8]);
+      for (let t = 0; t < indices.length; t += 3) {
+        if (dominant(indices[t]) && dominant(indices[t + 1]) && dominant(indices[t + 2])) {
+          kept.push(indices[t], indices[t + 1], indices[t + 2]);
+        }
+      }
+      indices = new Uint32Array(kept);
+    }
+    if (!indices.length) return;
+    const indexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    parts.push({ ...meshPart, indexBuffer, count: indices.length });
+  });
+  if (!anchorBind || !parts.length) return null;
+  const animator = new CharacterAnimator(seekerAnimModel);
+  const viewModel = {
+    obj: createObject([0, 0, 0], [1, 1, 1], 0xffffff, { mesh: { parts }, animator, shininess: 24 }),
+    animator,
+    anchorBind,
+    anchorJoint,
+    idleAnchor: null,
+    aimYaw: 0,
+  };
+  viewModel.idleAnchor = getViewModelAnchor(viewModel);
+  // Giro que deixa o cano (na pose Idle) apontando para dentro da tela (-Z da câmera).
+  const m = animator.jointMatrices.subarray(anchorJoint * 16, anchorJoint * 16 + 16);
+  const bx = m[0] * barrelBind[0] + m[4] * barrelBind[1] + m[8] * barrelBind[2];
+  const bz = m[2] * barrelBind[0] + m[6] * barrelBind[1] + m[10] * barrelBind[2];
+  const c = Math.cos(SEEKER_MODEL_YAW_OFFSET);
+  const sn = Math.sin(SEEKER_MODEL_YAW_OFFSET);
+  const cameraX = c * bx + sn * bz;          // depois de Ry(giro do modelo)
+  const cameraZ = -sn * bx + c * bz;
+  viewModel.aimYaw = Math.PI - Math.atan2(cameraX, cameraZ) + VIEWMODEL_AIM_INWARD;
+  viewModel.obj.visible = false;
+  return viewModel;
+}
+
+// Centro da pistola no espaço do modelo, na pose atual do animador.
+function getViewModelAnchor(viewModel) {
+  const m = viewModel.animator.jointMatrices.subarray(viewModel.anchorJoint * 16, viewModel.anchorJoint * 16 + 16);
+  const [x, y, z] = viewModel.anchorBind;
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12],
+    m[1] * x + m[5] * y + m[9] * z + m[13],
+    m[2] * x + m[6] * y + m[10] * z + m[14],
+  ];
+}
+
+function updateSeekerViewModel(deltaTime, localState) {
+  if (!seekerViewModel) return;
+  // Rastejando, as mãos ficam no chão: a primeira pessoa mostra só o cenário.
+  const visible = isLocalSeekerActive() && getLocalPose() !== 'lying';
+  seekerViewModel.obj.visible = visible;
+  if (!visible) return;
+  seekerViewModel.animator.setState(['run', 'back', 'left', 'right', 'jump'].includes(localState) ? localState : 'idle');
+  seekerViewModel.animator.update(deltaTime);
+}
+
+function getRecoilAmount() {
+  const elapsed = (performance.now() - recoilStartedAt) / 1000;
+  if (elapsed < 0) return 0;
+  if (elapsed < RECOIL_RISE_SECONDS) return elapsed / RECOIL_RISE_SECONDS;
+  const amount = Math.exp(-(elapsed - RECOIL_RISE_SECONDS) / RECOIL_RETURN_SECONDS);
+  return amount < 0.002 ? 0 : amount;
+}
+
+function drawSeekerViewModel() {
+  if (!seekerViewModel?.obj.visible) return;
+  const f = camLook;
+  let r = [-f[2], 0, f[0]];                       // f × (0, 1, 0)
+  const rLength = Math.hypot(r[0], r[2]) || 1;
+  r = [r[0] / rLength, 0, r[2] / rLength];
+  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+  const p = camera.pos;
+  const cameraWorld = math.matrix([
+    [r[0], u[0], -f[0], p[0]],
+    [r[1], u[1], -f[1], p[1]],
+    [r[2], u[2], -f[2], p[2]],
+    [0, 0, 0, 1],
+  ]);
+  const current = getViewModelAnchor(seekerViewModel);
+  const idle = seekerViewModel.idleAnchor;
+  const anchor = current.map((value, axis) => idle[axis] + (value - idle[axis]) * (1 - VIEWMODEL_ANCHOR_FOLLOW));
+  const kick = getRecoilAmount();
+  const [ox, oy, oz] = VIEWMODEL_SCREEN_OFFSET;
+  const matrix = math.multiply(cameraWorld, math.multiply(
+    mTranslate(ox, oy + RECOIL_KICK_UP * kick, oz + RECOIL_KICK_BACK * kick),
+    math.multiply(mRotX(RECOIL_PITCH * kick), math.multiply(
+      mRotY(seekerViewModel.aimYaw + SEEKER_MODEL_YAW_OFFSET),
+      mTranslate(-anchor[0], -anchor[1], -anchor[2]),
+    )),
+  ));
+  seekerViewModel.obj.cache = cachedMats(matrix);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  drawObject(seekerViewModel.obj, false);
+}
+
+// Disparo: recuo das mãos/pistola e som de tiro com silenciador.
+function fireSeekerWeapon() {
+  recoilStartedAt = performance.now();
+  playSilencedShot();
+}
+
+// Som sintetizado (Web Audio), bem baixo: "pff" de ar filtrado, um baque grave curto e
+// o clique do ferrolho. Segue o botão 🔊 da música.
+function playSilencedShot() {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass || music.muted) return;
+    shotAudioContext = shotAudioContext || new AudioContextClass();
+    const ctx = shotAudioContext;
+    if (ctx.state === 'suspended') ctx.resume();
+    const now = ctx.currentTime;
+    const master = ctx.createGain();
+    master.gain.value = 0.3;
+    master.connect(ctx.destination);
+
+    const noiseBuffer = (seconds, curve) => {
+      const length = Math.floor(ctx.sampleRate * seconds);
+      const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < length; i += 1) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, curve);
+      return buffer;
+    };
+
+    const puff = ctx.createBufferSource();
+    puff.buffer = noiseBuffer(0.17, 3);
+    const band = ctx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.Q.value = 0.8;
+    band.frequency.setValueAtTime(1900, now);
+    band.frequency.exponentialRampToValueAtTime(450, now + 0.15);
+    const puffGain = ctx.createGain();
+    puffGain.gain.setValueAtTime(0.9, now);
+    puffGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    puff.connect(band).connect(puffGain).connect(master);
+    puff.start(now);
+
+    const thump = ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(150, now);
+    thump.frequency.exponentialRampToValueAtTime(45, now + 0.09);
+    const thumpGain = ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.45, now);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    thump.connect(thumpGain).connect(master);
+    thump.start(now);
+    thump.stop(now + 0.12);
+
+    const click = ctx.createBufferSource();
+    click.buffer = noiseBuffer(0.012, 1);
+    const high = ctx.createBiquadFilter();
+    high.type = 'highpass';
+    high.frequency.value = 3500;
+    const clickGain = ctx.createGain();
+    clickGain.gain.value = 0.35;
+    click.connect(high).connect(clickGain).connect(master);
+    click.start(now + 0.025);
+  } catch (error) {
+    console.warn('Som do tiro indisponível:', error);
+  }
+}
+
+/* ---------- Miniaturas das poses (menu B) ----------
+   O personagem é desenhado num framebuffer fora da tela, congelado na pose, com uma
+   câmera própria (3/4 de frente; de lado para o deitado). Os pixels lidos viram uma
+   imagem para o menu. Ficam em cache por personagem e pose. */
+const POSE_PREVIEW_SIZE = [240, 300];
+const POSE_PREVIEW_FOV = 30;
+const posePreviewCache = new Map();
+let posePreviewTarget = null;
+
+function getPosePreviewTarget() {
+  if (posePreviewTarget) return posePreviewTarget;
+  const [width, height] = POSE_PREVIEW_SIZE;
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  const depth = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, width, height);
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  posePreviewTarget = { framebuffer, texture, depth };
+  return posePreviewTarget;
+}
+
+function renderPosePreview(member, pose) {
+  const key = `${member}:${pose}`;
+  if (posePreviewCache.has(key)) return posePreviewCache.get(key);
+  const model = familyAnimModels[member];
+  if (!model) return null;
+  const object = createFamilyCharacterMesh(member);
+  object.animator.setState(pose === 'lying' ? 'lying' : pose === 'crouch' ? 'crouch' : 'idle');
+  for (let i = 0; i < 30; i += 1) object.animator.update(0.05);
+  // No quintal (luz do sol), longe das lâmpadas dos cômodos.
+  const base = [12, getFamilyModelCenterY(0), 1.5];
+  object.pos = base;
+  object.rotY = pose === 'lying' ? 1.25 : 0.45;
+  object.visible = true;
+
+  const box = model.poseBoxes[pose] || model.poseBoxes.stand;
+  const center = box.min.map((value, axis) => (value + box.max[axis]) / 2);
+  const c = Math.cos(object.rotY);
+  const s = Math.sin(object.rotY);
+  const target = [
+    base[0] + c * center[0] + s * center[2],
+    base[1] + center[1],
+    base[2] - s * center[0] + c * center[2],
+  ];
+  const extent = Math.max(...box.max.map((value, axis) => value - box.min[axis]));
+  const distance = (extent / 2) / Math.tan(POSE_PREVIEW_FOV * Math.PI / 360) * 1.3 + 0.2;
+  const direction = [0.3, pose === 'lying' ? 0.55 : 0.3, 1];
+  const length = Math.hypot(...direction);
+  const eye = direction.map((value, axis) => target[axis] + value / length * distance);
+
+  const [width, height] = POSE_PREVIEW_SIZE;
+  const { framebuffer } = getPosePreviewTarget();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.viewport(0, 0, width, height);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(U.view, false, toGL4(createCamera(eye, target, [eye[0], eye[1] + 1, eye[2]])));
+  gl.uniformMatrix4fv(U.proj, false, toGL4(createPerspective(POSE_PREVIEW_FOV, width / height, 0.05, 50)));
+  gl.uniform3fv(U.viewPos, eye);
+  applyLighting(LIGHTING_PROFILES.house);
+  drawObject(object, false);
+  const pixels = new Uint8Array(width * height * 4);
+  gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  // O próximo drawScene() repõe view, proj e a cor de fundo.
+  gl.uniformMatrix4fv(U.proj, false, projGL);
+
+  const output = document.createElement('canvas');
+  output.width = width;
+  output.height = height;
+  const context = output.getContext('2d');
+  const image = context.createImageData(width, height);
+  for (let row = 0; row < height; row += 1) {   // o WebGL lê de baixo para cima
+    image.data.set(pixels.subarray(row * width * 4, (row + 1) * width * 4), (height - 1 - row) * width * 4);
+  }
+  context.putImageData(image, 0, 0);
+  const url = output.toDataURL('image/png');
+  posePreviewCache.set(key, url);
+  return url;
+}
+
+/* ---------- Holograma na escolha de personagem ----------
+   Assim que o escondedor escolhe um personagem, ele aparece no centro da tela, na
+   animação Idle, como holograma (shader: ciano translúcido, linhas de varredura,
+   brilho nas bordas), balançando devagar. Desenhado por último, preso à câmera. */
+const HOLOGRAM_SCREEN_OFFSET = [0, -0.05, -1.7];
+const hologram = { member: null, object: null, time: 0 };
+
+function getHologramMember() {
+  const currentState = state.currentState;
+  if (currentState?.phase !== 'characterSelect' || currentState.role !== 'hider') return null;
+  const member = currentState.selectedCharacter;
+  return member && familyAnimModels[member] ? member : null;
+}
+
+function updateCharacterHologram(deltaTime) {
+  const member = getHologramMember();
+  if (member !== hologram.member) {
+    hologram.member = member;
+    hologram.object = member ? createFamilyCharacterMesh(member) : null;
+    hologram.time = 0;
+  }
+  if (!hologram.object) return;
+  hologram.time += deltaTime;
+  hologram.object.visible = true;
+  hologram.object.animator.setState('idle');
+  hologram.object.animator.update(deltaTime);
+}
+
+function drawCharacterHologram() {
+  if (!hologram.object || !getHologramMember()) return;
+  const f = camLook;
+  let r = [-f[2], 0, f[0]];
+  const rLength = Math.hypot(r[0], r[2]) || 1;
+  r = [r[0] / rLength, 0, r[2] / rLength];
+  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+  const p = camera.pos;
+  const cameraWorld = math.matrix([
+    [r[0], u[0], -f[0], p[0]],
+    [r[1], u[1], -f[1], p[1]],
+    [r[2], u[2], -f[2], p[2]],
+    [0, 0, 0, 1],
+  ]);
+  const appear = Math.min(1, hologram.time / 0.35);   // "liga" crescendo na vertical
+  const sway = 0.45 * Math.sin(hologram.time * 0.9);
+  const [ox, oy, oz] = HOLOGRAM_SCREEN_OFFSET;
+  hologram.object.cache = cachedMats(math.multiply(cameraWorld, math.multiply(
+    mTranslate(ox, oy, oz),
+    math.multiply(mRotY(sway), mScale(1, appear, 1)),
+  )));
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.uniform1f(U.hologram, 1);
+  gl.uniform1f(U.timeSec, gameTime);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);   // aditivo: brilha sobre o cenário
+  drawObject(hologram.object, false);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.uniform1f(U.hologram, 0);
+}
+
+/* ---------- Poses e animações (animador.js) ---------- */
+// Centro do modelo do personagem: os pés ficam no chão em qualquer pose (a altura da
+// pose só muda a hitbox, não a posição do desenho).
+function getFamilyModelCenterY(jumpHeight) {
+  return FLOOR_TOP + PLAYER_HEIGHT / 2 + jumpHeight;
+}
+
+function getLocalFamilyModel() {
+  const member = state.currentState?.currentCharacter;
+  return member ? familyAnimModels[member] : null;
+}
+
+// Hider controlando o personagem (fase de esconder, ou movendo na procura).
+function isLocalCharacterActive() {
+  const currentState = state.currentState;
+  return currentState?.role === 'hider'
+    && Boolean(currentState.currentCharacter)
+    && (currentState.phase === 'hide'
+      || (currentState.phase === 'seek' && state.controllingCharacter));
+}
+
+// Procurador andando na fase de procura (Shift = rastejar).
+function isLocalSeekerActive() {
+  const currentState = state.currentState;
+  return currentState?.role === 'seeker' && currentState.phase === 'seek';
+}
+
+// Modelo animado de quem o jogador local controla (personagem da família ou procurador).
+function getLocalAnimModel() {
+  if (isLocalSeekerActive()) return seekerAnimModel;
+  return getLocalFamilyModel();
+}
+
+function getLocalPose() {
+  return isLocalCharacterActive() || isLocalSeekerActive() ? Animador.activePose : 'stand';
+}
+
+// Hitbox do personagem local na pose (posePreview permite testar outra pose).
+let posePreview = null;
+function getLocalPoseHitbox() {
+  const model = getLocalAnimModel();
+  const pose = posePreview || getLocalPose();
+  if (!model || pose === 'stand') return null;
+  const yawOffset = isLocalSeekerActive() ? SEEKER_MODEL_YAW_OFFSET : FAMILY_MODEL_YAW_OFFSET;
+  return model.getHitbox(pose, state.yaw + yawOffset);
+}
+
+function canLocalCharacterFitPose(pose) {
+  const localMesh = getLocalMesh();
+  if (!localMesh || isLobbyEnvironmentActive()) return true;
+  const [x, , z] = localMesh.pos;
+  const current = getSceneCollisionOverlapCount(x, z, state.jumpHeight);
+  posePreview = pose;
+  const next = getSceneCollisionOverlapCount(x, z, state.jumpHeight);
+  posePreview = null;
+  return next <= current;
+}
+
+// Hitbox de um personagem escondido, vinda do servidor (ou o padrão em pé).
+function getHiddenCharacterHitbox(character) {
+  const hitbox = character?.hitbox;
+  if (hitbox && [hitbox.height, hitbox.halfX, hitbox.halfZ].every(Number.isFinite)) return hitbox;
+  return { height: PLAYER_HEIGHT, halfX: PLAYER_COLLISION_HALF_WIDTH, halfZ: PLAYER_COLLISION_HALF_WIDTH };
+}
+
+function getLocalAnimationState() {
+  const forward = Number(keys.has('KeyW') || keys.has('w') || keys.has('ArrowUp'))
+    - Number(keys.has('KeyS') || keys.has('s') || keys.has('ArrowDown'));
+  const sideways = Number(keys.has('KeyD') || keys.has('d') || keys.has('ArrowRight'))
+    - Number(keys.has('KeyA') || keys.has('a') || keys.has('ArrowLeft'));
+  const moving = canMove() ? 1 : 0;
+  return Animador.chooseAnimation(getLocalPose(), forward * moving, sideways * moving, !state.grounded);
+}
+
+// A cada quadro: pose do jogador local (só troca se couber) e animação de cada boneco.
+function updateCharacterAnimations(deltaTime) {
+  const localActive = isLocalCharacterActive() || isLocalSeekerActive();
+  if (localActive) Animador.updatePose();
+  const localState = localActive ? getLocalAnimationState() : 'idle';
+  state.localAnimState = localState;
+  updateSeekerViewModel(deltaTime, localState);
+  updateCharacterHologram(deltaTime);
+
+  if (state.controlledMesh?.animator && state.controlledMesh.visible) {
+    state.controlledMesh.animator.setState(localState);
+    state.controlledMesh.animator.update(deltaTime);
+  }
+  const players = state.currentState?.players || [];
+  state.playerMeshes.forEach((mesh, playerId) => {
+    if (!mesh.animator || !mesh.visible) return;
+    const player = players.find((entry) => entry.id === playerId);
+    const pose = player?.pose || 'stand';
+    mesh.animator.setState(player?.anim
+      || (pose === 'lying' ? 'lying' : pose === 'crouch' ? 'crouch' : 'idle'));
+    mesh.animator.update(deltaTime);
+  });
+  FAMILY.forEach((member) => {
+    const mesh = state.familyMeshes[member];
+    if (!mesh?.animator || !mesh.visible) return;
+    const character = state.currentState?.family?.[member];
+    const locallyControlled = state.controllingCharacter
+      && state.currentState?.role === 'hider'
+      && state.currentState?.currentCharacter === member;
+    const pose = character?.pose || 'stand';
+    const remoteState = character?.anim
+      || (pose === 'lying' ? 'lying' : pose === 'crouch' ? 'crouch' : 'idle');
+    mesh.animator.setState(locallyControlled ? localState : remoteState);
+    mesh.animator.update(deltaTime);
+  });
+}
+
+Animador.init({
+  canUsePoses: () => (isLocalCharacterActive() || isLocalSeekerActive()) && canMove(),
+  modelHasPoses: () => (isLocalSeekerActive()
+    ? Boolean(seekerAnimModel?.hasCrawl())
+    : Boolean(getLocalFamilyModel()?.hasPoses())),
+  poseMode: () => (isLocalSeekerActive() ? 'seeker' : 'hider'),
+  getPosePreview: (pose) => {
+    const member = state.currentState?.currentCharacter;
+    return member ? renderPosePreview(member, pose) : null;
+  },
+  canFitPose: (pose) => canLocalCharacterFitPose(pose),
+  onChange: () => { state.lastSentPosition = null; },
+});
 
 function getLocalMesh() {
   return state.playerMeshes.get(state.localPlayerId);
@@ -1291,6 +2106,12 @@ function isLobbyEnvironmentActive() {
     || state.currentState?.phase === 'roleReveal';
 }
 
+function getRemoteHiderAvatarMember(player, isLocal) {
+  const member = player.selectedCharacter;
+  if (isLocal || player.role !== 'hider' || state.currentState?.phase !== 'hide') return null;
+  return member && familyModelMeshes[member] ? member : null;
+}
+
 function ensureActors() {
   const players = state.currentState?.players || [];
   const activeIds = new Set(players.map((player) => player.id));
@@ -1299,12 +2120,21 @@ function ensureActors() {
   players.forEach((player) => {
     let mesh = state.playerMeshes.get(player.id);
     const actorRole = isLobby ? null : player.role;
-    if (!mesh || mesh.actorRole !== actorRole) {
-      mesh = createActorMesh(actorRole);
+    const isLocal = player.id === state.localPlayerId;
+    // Na fase de esconder, os outros escondedores aparecem com o personagem que estão
+    // controlando (com animação), não como cubo.
+    const avatarMember = getRemoteHiderAvatarMember(player, isLocal);
+    if (!mesh || mesh.actorRole !== actorRole || (mesh.avatarMember || null) !== avatarMember) {
+      mesh = avatarMember
+        ? Object.assign(createFamilyCharacterMesh(avatarMember), {
+          actorRole,
+          avatarMember,
+          modelYawOffset: FAMILY_MODEL_YAW_OFFSET,
+        })
+        : createActorMesh(actorRole);
       state.playerMeshes.set(player.id, mesh);
     }
 
-    const isLocal = player.id === state.localPlayerId;
     const jumpHeight = Number.isFinite(player.position.y) ? player.position.y : 0;
     const actorHeight = getActorHeight(actorRole);
     const targetPos = [
@@ -1341,6 +2171,9 @@ function ensureActors() {
       ? player.id !== state.localPlayerId || !state.lobbyFirstPerson
       : player.id !== state.localPlayerId
         && (state.currentState?.phase === 'hide' || player.role === 'seeker');
+    // Depois de confirmado, o personagem aparece no esconderijo (familyMeshes); o
+    // avatar do jogador some para não ficar duplicado.
+    if (avatarMember && state.currentState?.family?.[avatarMember]?.confirmed) mesh.visible = false;
   });
 
   state.playerMeshes.forEach((mesh, playerId) => {
@@ -1449,7 +2282,7 @@ function updateInterpolatedPlayers(now) {
     if (!mesh?.visible) return;
     if (locallyControlled) {
       const localMesh = getLocalMesh();
-      if (localMesh) mesh.pos = localMesh.pos.slice();
+      if (localMesh) mesh.pos = [localMesh.pos[0], getFamilyModelCenterY(state.jumpHeight), localMesh.pos[2]];
       mesh.rotY = state.yaw + FAMILY_MODEL_YAW_OFFSET;
       return;
     }
@@ -1479,6 +2312,12 @@ function setFirstPersonCamera(
       localMesh.pos[2],
     ]
     : fallbackTarget.slice();
+  // Câmera à frente do corpo: se houver parede na frente, ela recua para não atravessar.
+  if (forwardOffset > 0 && localMesh && !isLobbyEnvironmentActive()) {
+    const direction = [-Math.sin(state.cameraYaw), 0, -Math.cos(state.cameraYaw)];
+    const hit = nearestSceneHit(eye, direction, forwardOffset + FIRST_PERSON_WALL_MARGIN);
+    if (Number.isFinite(hit)) forwardOffset = Math.max(0, Math.min(forwardOffset, hit - FIRST_PERSON_WALL_MARGIN));
+  }
   eye[0] -= Math.sin(state.cameraYaw) * forwardOffset;
   eye[2] -= Math.cos(state.cameraYaw) * forwardOffset;
   const look = [-Math.sin(state.cameraYaw), -Math.tan(state.cameraPitch), -Math.cos(state.cameraYaw)];
@@ -1536,6 +2375,9 @@ function ensureControlledCharacter() {
   if (state.lastCharacter !== currentCharacter) {
     state.controlledMesh.mesh = familyModelMeshes[currentCharacter];
     state.controlledMesh.member = currentCharacter;
+    state.controlledMesh.animator = familyAnimModels[currentCharacter]
+      ? new CharacterAnimator(familyAnimModels[currentCharacter]) : null;
+    Animador.reset();
     const localMesh = getLocalMesh();
     if (localMesh) state.controlledMesh.pos = localMesh.pos.slice();
     state.controlledMesh.rotY = state.yaw + FAMILY_MODEL_YAW_OFFSET;
@@ -1564,7 +2406,8 @@ function updateHud() {
     : 'Aguarde a próxima fase.';
   if (currentState.phase === 'hide' && currentState.role === 'hider') {
     objective = currentState.currentCharacter
-      ? `Posicione e esconda o ${FAMILY_LABELS[currentState.currentCharacter]} · Q alterna a câmera.`
+      ? `Posicione e esconda o ${FAMILY_LABELS[currentState.currentCharacter]} · Q alterna a câmera`
+        + `${familyAnimModels[currentState.currentCharacter]?.hasPoses() ? ' · Shift agacha · B escolhe a pose' : ''}.`
       : 'Aguarde a confirmação.';
   } else if (currentState.phase === 'characterSelect' && currentState.role === 'hider') {
     objective = currentState.characterReady
@@ -1575,10 +2418,11 @@ function updateHud() {
   } else if (currentState.phase === 'hide' && currentState.role === 'seeker') {
     objective = 'Aguarde do lado de fora da casa.';
   } else if (currentState.phase === 'seek' && currentState.role === 'seeker') {
-    objective = `Encontrados: ${currentState.foundCount}/${currentState.assignedCount || 3}`;
+    objective = `Encontrados: ${currentState.foundCount}/${currentState.assignedCount || 3}`
+      + (seekerAnimModel?.hasCrawl() ? ' · segure Shift para rastejar' : '');
   } else if (currentState.phase === 'seek' && currentState.role === 'hider') {
     objective = state.controllingCharacter
-      ? 'W/A/S/D move · Q alterna a câmera · E confirma e volta ao procurador.'
+      ? `W/A/S/D move · Q alterna a câmera${familyAnimModels[currentState.currentCharacter]?.hasPoses() ? ' · Shift agacha · B pose' : ''} · E confirma e volta ao procurador.`
       : `Pressione M para movimentar ${FAMILY_LABELS[currentState.currentCharacter] || 'seu personagem'} durante a procura.`;
   } else if (currentState.phase === 'finished') {
     objective = currentState.winner === 'seeker' ? 'Vitória do procurador!' : 'Vitória do escondedor!';
@@ -1653,9 +2497,8 @@ function updateLobby() {
       : state.lobbyTargetAimed
         ? `Mira na esfera! Clique para confirmar · ${cameraHint} · Prontos: ${readyCount}/${currentState.playerCount}`
         : `W/A/S/D para andar · Espaço para pular · ${cameraHint} · Aponte a mira para a esfera e clique. Prontos: ${readyCount}/${currentState.playerCount}`;
-    rouletteWheel.classList.remove('stopped');
+    resetRoulette();
     rouletteText.textContent = isReady ? 'PRONTO' : 'MIRE';
-    rouletteResult.textContent = '';
     if (lobbySpherePart && lobbySphereBaseColor) {
       lobbySpherePart.color = state.lobbyTargetAimed
         ? rgb('#67e8f9') : lobbySphereBaseColor.slice();
@@ -1664,21 +2507,140 @@ function updateLobby() {
   }
 
   state.lobbyTargetAimed = false;
-  if (!isRevealing) return;
+  if (!isRevealing) {
+    resetRoulette();
+    return;
+  }
 
   const elapsed = Date.now() - state.roleRevealStartedAt;
   const players = currentState.players || [];
-  const roles = players.map((player, index) => (
-    `${player.id === state.localPlayerId ? 'Você' : `Jogador ${index + 1}`}: ${
-      player.role === 'hider' ? 'Escondedor' : 'Procurador'
-    }`
-  ));
-  lobbyMessage.textContent = elapsed >= ROLE_REVEAL_SPIN_MS
+  buildRoulette(players);
+  if (!roulette.slices.length) return;
+
+  // Ângulo do disco: desacelera de forma contínua até o ângulo final, em que o ponteiro
+  // (no topo) aponta para a fatia do procurador. Todos os clientes param nela porque o
+  // procurador vem do servidor.
+  const progress = elapsed / ROLE_REVEAL_SPIN_MS;
+  const angle = roulette.finalAngle * easeOutQuart(progress);
+  rouletteDisc.style.transform = `rotate(${angle}deg)`;
+
+  // Fatia sob o ponteiro: o topo do disco girado corresponde ao ângulo -angle do disco.
+  const sliceSize = 360 / roulette.slices.length;
+  const pointerAngle = ((-angle % 360) + 360) % 360;
+  const current = Math.min(roulette.slices.length - 1, Math.floor(pointerAngle / sliceSize));
+  if (current !== roulette.lastSlice) {
+    roulette.lastSlice = current;
+    roulette.tickFlip = !roulette.tickFlip;
+    rouletteWheel.classList.toggle('tickA', roulette.tickFlip);
+    rouletteWheel.classList.toggle('tickB', !roulette.tickFlip);
+    const slice = roulette.slices[current];
+    rouletteText.textContent = slice.label.toUpperCase();
+    rouletteText.style.color = slice.color;
+  }
+
+  const stopped = progress >= 1;
+  lobbyMessage.textContent = stopped
     ? 'Funções sorteadas!'
-    : 'A roleta está sorteando as funções...';
-  rouletteText.textContent = elapsed % 240 < 120 ? 'ESCONDEDOR' : 'PROCURADOR';
-  rouletteWheel.classList.toggle('stopped', elapsed >= ROLE_REVEAL_SPIN_MS);
-  rouletteResult.textContent = elapsed >= ROLE_REVEAL_SPIN_MS ? roles.join('\n') : '';
+    : 'A roleta está sorteando o procurador...';
+  if (stopped && !roulette.revealed) revealRouletteResult(players);
+}
+
+function getPlayerName(player, index) {
+  return player.name || `Jogador ${index + 1}`;
+}
+
+function getPlayerLabel(player, index) {
+  return player.id === state.localPlayerId ? 'Você' : getPlayerName(player, index);
+}
+
+// Monta as fatias (uma por jogador, na cor do cubo do lobby) e calcula o ângulo final.
+function buildRoulette(players) {
+  const seekerIndex = players.findIndex((player) => player.role === 'seeker');
+  const key = players.map((player) => `${player.id}:${player.name}:${player.color}:${player.role}`).join('|');
+  if (key === roulette.key) return;
+  resetRoulette();
+  roulette.key = key;
+  if (!players.length || seekerIndex < 0) return;
+
+  const sliceSize = 360 / players.length;
+  roulette.slices = players.map((player, index) => ({
+    label: getPlayerLabel(player, index),
+    color: player.color || '#94a3b8',
+  }));
+  rouletteDisc.style.background = `conic-gradient(${roulette.slices.map((slice, index) => (
+    `${slice.color} ${index * sliceSize}deg ${(index + 1) * sliceSize}deg`
+  )).join(', ')})`;
+  roulette.slices.forEach((slice, index) => {
+    const divider = document.createElement('div');
+    divider.className = 'divider';
+    divider.style.transform = `rotate(${index * sliceSize}deg)`;
+    rouletteDisc.appendChild(divider);
+    const label = document.createElement('div');
+    label.className = 'slice';
+    label.style.transform = `rotate(${(index + 0.5) * sliceSize}deg)`;
+    const text = document.createElement('b');
+    text.textContent = slice.label;
+    label.appendChild(text);
+    rouletteDisc.appendChild(label);
+    slice.element = label;
+  });
+
+  // Parada dentro da fatia do procurador, deslocada do centro por um valor derivado do
+  // id dele (igual em todos os clientes), para não parecer sempre "no meio".
+  const seekerId = String(players[seekerIndex].id);
+  let hash = 0;
+  for (let i = 0; i < seekerId.length; i += 1) hash = (hash * 31 + seekerId.charCodeAt(i)) >>> 0;
+  const jitter = ((hash % 1000) / 1000 - 0.5) * 0.6 * sliceSize;
+  const target = (seekerIndex + 0.5) * sliceSize + jitter;
+  roulette.finalAngle = ROULETTE_SPINS * 360 + (360 - target);
+}
+
+function revealRouletteResult(players) {
+  roulette.revealed = true;
+  rouletteWheel.classList.add('stopped');
+  rouletteWheel.classList.remove('tickA', 'tickB');
+  rouletteText.textContent = 'PROCURADOR';
+  rouletteText.style.color = '';
+  players.forEach((player, index) => {
+    const slice = roulette.slices[index];
+    if (slice?.element) slice.element.classList.add(player.role === 'seeker' ? 'winner' : 'loser');
+  });
+
+  const local = players.find((player) => player.id === state.localPlayerId);
+  if (local) {
+    const isSeeker = local.role === 'seeker';
+    roleBanner.textContent = isSeeker ? 'Você é o PROCURADOR' : 'Você é ESCONDEDOR';
+    roleBanner.className = `roleBanner ${isSeeker ? 'seeker' : 'hider'}`;
+  }
+
+  rouletteResult.replaceChildren();
+  players.forEach((player, index) => {
+    const item = document.createElement('li');
+    item.classList.toggle('seeker', player.role === 'seeker');
+    item.classList.toggle('local', player.id === state.localPlayerId);
+    item.style.animationDelay = `${0.25 + index * 0.12}s`;
+    const swatch = document.createElement('i');
+    swatch.style.background = player.color || '#94a3b8';
+    item.append(swatch, `${getPlayerLabel(player, index)}: ${
+      player.role === 'seeker' ? 'Procurador' : 'Escondedor'
+    }`);
+    rouletteResult.appendChild(item);
+  });
+}
+
+function resetRoulette() {
+  if (!roulette.key && !roulette.revealed) return;
+  Object.assign(roulette, {
+    key: '', slices: [], finalAngle: 0, lastSlice: -1, tickFlip: false, revealed: false,
+  });
+  rouletteDisc.replaceChildren();
+  rouletteDisc.style.transform = '';
+  rouletteDisc.style.background = '';
+  rouletteWheel.classList.remove('stopped', 'tickA', 'tickB');
+  rouletteText.style.color = '';
+  roleBanner.className = 'roleBanner hidden';
+  roleBanner.textContent = '';
+  rouletteResult.replaceChildren();
 }
 
 function openConfirmationDialog() {
@@ -1741,7 +2703,14 @@ function confirmHide() {
   if (localMesh) {
     state.socket.send(JSON.stringify({
       type: 'playerState',
-      payload: { x: localMesh.pos[0], z: localMesh.pos[2], y: state.jumpHeight, rotationY: localMesh.rotY },
+      payload: {
+        x: localMesh.pos[0],
+        z: localMesh.pos[2],
+        y: state.jumpHeight,
+        rotationY: localMesh.rotY,
+        ...getLocalPoseNetworkFields(),
+        anim: getLocalPose() === 'lying' ? 'lying' : getLocalPose() === 'crouch' ? 'crouch' : 'idle',
+      },
     }));
   }
   state.socket.send(JSON.stringify({ type: 'confirmHide' }));
@@ -1798,6 +2767,9 @@ function startCharacterControl() {
   state.jumpHeight = jumpHeight;
   state.verticalVelocity = 0;
   state.grounded = true;
+  const hiddenPose = ANIM_POSES.includes(familyMember.pose) ? familyMember.pose : 'stand';
+  Animador.menuPose = hiddenPose;
+  Animador.activePose = hiddenPose;
   state.yaw = state.cameraYaw;
   localMesh.rotY = state.yaw;
   state.controllingCharacter = true;
@@ -1826,6 +2798,8 @@ function confirmCharacterMove() {
         z: localMesh.pos[2],
         y: state.jumpHeight,
         rotationY: localMesh.rotY,
+        ...getLocalPoseNetworkFields(),
+        anim: getLocalPose() === 'lying' ? 'lying' : getLocalPose() === 'crouch' ? 'crouch' : 'idle',
       },
     }));
     character.position = {
@@ -2082,6 +3056,39 @@ const doors = [];
 const doorFrames = [];           // batentes (desenho + colisão fixa)
 let doorModel = null;
 
+/* ---------- Portas de entrada (porta principal da casa e porta do muro) ----------
+   Cada GLB traz batente e folha numa malha só. Os triângulos são separados pela posição
+   (dentro do retângulo da folha = folha; resto = batente) para só a folha girar.
+   Medidas do vão no casa.glb:
+   - principal: parede x 8,272..8,472, vão z -3,493..-1,271, chão 1,0 até a laje 4,8;
+   - rua: muro x 16,005..16,81, vão z -3,389..-1,389, chão 1,0 até a verga 5,0.
+   flip gira o modelo 180° em Y para a dobradiça ficar no lado oposto à maçaneta. */
+const ENTRY_DOOR_DEFINITIONS = [
+  {
+    id: 'principal',
+    src: 'models/Porta principal.glb',
+    hinge: [8.372, -3.493],
+    along: [0, 1],
+    width: 2.222,
+    top: 4.8,
+    depth: 0.2,              // espessura da parede: o batente preenche a parede toda
+    flip: true,
+    leaf: { minX: -0.415, maxX: 0.415, minY: -0.96, maxY: 0.855 },
+  },
+  {
+    id: 'rua',
+    src: 'models/Porta muro (terreno).glb',
+    hinge: [16.408, -3.389],
+    along: [0, 1],
+    width: 2.0,
+    top: 5.0,
+    depth: 0.3,              // o muro tem 0,8 m: o batente fica no meio da espessura
+    flip: false,
+    leaf: { minX: -0.405, maxX: 0.405, minY: -0.85, maxY: 0.835 },
+  },
+];
+let entryDoorModels = [];
+
 function combineBounds(parts) {
   const min = [Infinity, Infinity, Infinity];
   const max = [-Infinity, -Infinity, -Infinity];
@@ -2123,6 +3130,149 @@ function createDoorModel(parsedDoor) {
   };
 }
 
+// Separa batente e folha de um GLB de porta (malha única). Também aplica o giro de 180°
+// (x -> -x, z -> -z: rotação, não espelho, então a ordem dos triângulos continua certa).
+function splitEntryDoor(parsed, definition) {
+  const frameParts = [];
+  const leafParts = [];
+  parsed.parts.forEach((part) => {
+    const source = part.data;
+    if (definition.flip) {
+      for (let i = 0; i < source.length; i += 8) {
+        source[i] = -source[i];
+        source[i + 2] = -source[i + 2];
+        source[i + 3] = -source[i + 3];
+        source[i + 5] = -source[i + 5];
+      }
+    }
+    const { minX, maxX, minY, maxY } = definition.leaf;
+    const lists = { frame: [], leaf: [] };
+    for (let t = 0; t < part.indices.length; t += 3) {
+      const a = part.indices[t];
+      const b = part.indices[t + 1];
+      const c = part.indices[t + 2];
+      const x = (source[a * 8] + source[b * 8] + source[c * 8]) / 3;
+      const y = (source[a * 8 + 1] + source[b * 8 + 1] + source[c * 8 + 1]) / 3;
+      const target = x > minX && x < maxX && y > minY && y < maxY ? lists.leaf : lists.frame;
+      target.push(a, b, c);
+    }
+    // Cada metade ganha só os vértices que usa (menos memória na placa de vídeo).
+    const compact = (indices) => {
+      const remap = new Map();
+      const data = [];
+      const min = [Infinity, Infinity, Infinity];
+      const max = [-Infinity, -Infinity, -Infinity];
+      const newIndices = new Uint32Array(indices.length);
+      indices.forEach((index, i) => {
+        if (!remap.has(index)) {
+          remap.set(index, remap.size);
+          for (let k = 0; k < 8; k += 1) data.push(source[index * 8 + k]);
+          for (let axis = 0; axis < 3; axis += 1) {
+            min[axis] = Math.min(min[axis], source[index * 8 + axis]);
+            max[axis] = Math.max(max[axis], source[index * 8 + axis]);
+          }
+        }
+        newIndices[i] = remap.get(index);
+      });
+      return { ...part, data: new Float32Array(data), indices: newIndices, bounds: { min, max } };
+    };
+    if (lists.frame.length) frameParts.push(compact(lists.frame));
+    if (lists.leaf.length) leafParts.push(compact(lists.leaf));
+  });
+  return { frameParts, leafParts };
+}
+
+function createEntryDoorModel(parsed, images, definition) {
+  const { frameParts, leafParts } = splitEntryDoor(parsed, definition);
+  if (!frameParts.length || !leafParts.length) {
+    throw new Error(`Não foi possível separar folha e batente de ${definition.src}.`);
+  }
+  const subset = (parts) => ({ parts, materials: parsed.materials, textures: parsed.textures });
+  return {
+    definition,
+    frameMesh: createGLBMesh(subset(frameParts), images),
+    leafMesh: createGLBMesh(subset(leafParts), images),
+    frameBounds: combineBounds(frameParts),
+    leafBounds: combineBounds(leafParts),
+  };
+}
+
+// Encaixa a porta no vão: largura e altura do batente = largura e altura do vão;
+// a profundidade segue a espessura escolhida. A folha gira em torno da dobradiça
+// (borda -X da folha), com o mesmo sistema das portas dos quartos.
+function buildEntryDoor(model) {
+  const { definition, frameBounds, leafBounds } = model;
+  const frameWidth = frameBounds.max[0] - frameBounds.min[0];
+  const frameHeight = frameBounds.max[1] - frameBounds.min[1];
+  const frameDepth = frameBounds.max[2] - frameBounds.min[2];
+  const frameCenterX = (frameBounds.min[0] + frameBounds.max[0]) / 2;
+  const frameCenterZ = (frameBounds.min[2] + frameBounds.max[2]) / 2;
+  const scale = [
+    definition.width / frameWidth,
+    (definition.top - FLOOR_TOP) / frameHeight,
+    definition.depth / frameDepth,
+  ];
+  const baseYaw = Math.atan2(-definition.along[1], definition.along[0]);
+  const center = [
+    definition.hinge[0] + definition.along[0] * definition.width / 2,
+    FLOOR_TOP,
+    definition.hinge[1] + definition.along[1] * definition.width / 2,
+  ];
+  const pointAlong = (modelX) => [
+    center[0] + definition.along[0] * (modelX - frameCenterX) * scale[0],
+    FLOOR_TOP,
+    center[2] + definition.along[1] * (modelX - frameCenterX) * scale[0],
+  ];
+  const frameMatrix = math.multiply(
+    mTranslate(center[0], center[1], center[2]),
+    math.multiply(
+      mRotY(baseYaw),
+      math.multiply(
+        mScale(scale[0], scale[1], scale[2]),
+        mTranslate(-frameCenterX, -frameBounds.min[1], -frameCenterZ),
+      ),
+    ),
+  );
+  doorFrames.push(createObject([0, 0, 0], [1, 1, 1], 0xffffff, {
+    mesh: model.frameMesh,
+    cache: cachedMats(frameMatrix),
+  }));
+  const frameHeightWorld = frameHeight * scale[1];
+  // Laterais do batente colidem; a folha começa logo depois da lateral da dobradiça.
+  [[frameBounds.min[0], leafBounds.min[0]], [leafBounds.max[0], frameBounds.max[0]]]
+    .forEach(([from, to]) => {
+      if (to - from <= 0.001) return;
+      doorFrames.push({
+        collisionOnly: true,
+        hinge: pointAlong(from),
+        baseYaw,
+        angle: 0,
+        width: (to - from) * scale[0],
+        height: frameHeightWorld,
+        thickness: definition.depth,
+      });
+    });
+
+  const door = {
+    id: definition.id,
+    hinge: pointAlong(leafBounds.min[0]),
+    baseYaw,
+    scale,
+    modelOffset: [-leafBounds.min[0], -frameBounds.min[1], -frameCenterZ],
+    width: (leafBounds.max[0] - leafBounds.min[0]) * scale[0],
+    height: (leafBounds.max[1] - frameBounds.min[1]) * scale[1],
+    // Colisão só da placa da folha (as maçanetas aumentariam a caixa à toa).
+    thickness: 0.1,
+    angle: 0,
+    target: 0,
+    pendingUntil: 0,
+    leaf: createObject([0, 0, 0], [1, 1, 1], 0xffffff, { mesh: model.leafMesh }),
+    mirrored: null,
+  };
+  updateDoorMatrices(door);
+  doors.push(door);
+}
+
 function cachedMats(matrix) {
   return { m: toGL4(matrix), n: normalMat3(matrix) };
 }
@@ -2130,7 +3280,10 @@ function cachedMats(matrix) {
 function buildDoors() {
   doors.length = 0;
   doorFrames.length = 0;
-  if (!doorModel) return;
+  if (!doorModel) {
+    entryDoorModels.forEach(buildEntryDoor);
+    return;
+  }
   const { frameBounds, leafBounds } = doorModel;
   const frameWidth = frameBounds.max[0] - frameBounds.min[0];
   const frameHeight = frameBounds.max[1] - frameBounds.min[1];
@@ -2200,6 +3353,7 @@ function buildDoors() {
     updateDoorMatrices(door);
     doors.push(door);
   });
+  entryDoorModels.forEach(buildEntryDoor);
 }
 
 function updateDoorMatrices(door) {
@@ -2212,6 +3366,7 @@ function updateDoorMatrices(door) {
   );
   const offset = mTranslate(door.modelOffset[0], door.modelOffset[1], door.modelOffset[2]);
   door.leaf.cache = cachedMats(math.multiply(rotated, offset));
+  if (!door.mirrored) return;
   // Espelho em Z (S(1,1,-1)) põe almofadas e maçaneta também no outro lado da folha.
   door.mirrored.cache = cachedMats(math.multiply(
     rotated,
@@ -2476,13 +3631,30 @@ function isCharacterBlocked(x, z, jumpHeight = state.jumpHeight) {
   return FAMILY.some((member) => {
     const character = currentState.family[member];
     if (!character.confirmed || character.found) return false;
+    const hitbox = getHiddenCharacterHitbox(character);
     const characterBottom = FLOOR_TOP + (Number(character.position.y) || 0);
-    const characterTop = characterBottom + PLAYER_HEIGHT;
+    const characterTop = characterBottom + hitbox.height;
     if (playerTop <= characterBottom || playerBottom >= characterTop) return false;
-    const [characterHalfX, characterHalfZ] = getFamilyCharacterHalfExtents();
-    return Math.abs(x - character.position.x) < halfX + characterHalfX
-      && Math.abs(z - character.position.z) < halfZ + characterHalfZ;
+    return Math.abs(x - character.position.x) < halfX + hitbox.halfX
+      && Math.abs(z - character.position.z) < halfZ + hitbox.halfZ;
   });
+}
+
+// Degrau automático: andando no chão, se o passo bater num obstáculo baixo (pedras do
+// caminho, soleiras), o jogador sobe até HOUSE_STEP_HEIGHT sem precisar pular. Procura a
+// menor altura em que o corpo cabe na próxima posição (sem bater a cabeça).
+const HOUSE_STEP_HEIGHT = 0.2;
+const HOUSE_STEP_INCREMENT = 0.02;
+function findStepUpHeight(nextX, nextZ) {
+  if (isLobbyEnvironmentActive() || !state.grounded || state.verticalVelocity > 0) return null;
+  for (let rise = HOUSE_STEP_INCREMENT; rise <= HOUSE_STEP_HEIGHT + 1e-6; rise += HOUSE_STEP_INCREMENT) {
+    const height = state.jumpHeight + rise;
+    if (getSceneCollisionOverlapCount(nextX, nextZ, height) === 0
+      && !isCharacterBlocked(nextX, nextZ, height)) {
+      return height;
+    }
+  }
+  return null;
 }
 
 function moveAxisWithCollision(localMesh, axis, distance) {
@@ -2499,7 +3671,15 @@ function moveAxisWithCollision(localMesh, axis, distance) {
     // estiver dentro de um (teleporte, reconciliação com o servidor), ele pode se
     // mover desde que não se afunde mais, para conseguir sair em vez de travar.
     if (nextOverlap > currentOverlap
-      || isCharacterBlocked(nextX, nextZ, state.jumpHeight)) break;
+      || isCharacterBlocked(nextX, nextZ, state.jumpHeight)) {
+      const stepHeight = nextOverlap > currentOverlap ? findStepUpHeight(nextX, nextZ) : null;
+      if (stepHeight === null) break;
+      state.jumpHeight = stepHeight;
+      state.verticalVelocity = 0;
+      localMesh.pos[axis] += step;
+      currentOverlap = 0;
+      continue;
+    }
     localMesh.pos[axis] += step;
     currentOverlap = nextOverlap;
   }
@@ -2546,7 +3726,8 @@ function updateMovement(deltaTime) {
   state.grounded = Math.abs(state.jumpHeight - previousSupportHeight) <= SURFACE_SNAP_TOLERANCE
     || isRestingOnCollision(localMesh.pos[0], localMesh.pos[2], state.jumpHeight);
 
-  if (state.jumpRequested && state.grounded) {
+  // Agachado ou deitado não pula.
+  if (state.jumpRequested && state.grounded && getLocalPose() === 'stand') {
     state.verticalVelocity = isLobbyEnvironmentActive()
       ? LOBBY_JUMP_SPEED : PLAYER_JUMP_SPEED;
     state.grounded = false;
@@ -2583,7 +3764,7 @@ function updateMovement(deltaTime) {
   state.grounded = isActorGrounded(localMesh.pos[0], localMesh.pos[2]);
   localMesh.pos[1] = playerBaseY + state.jumpHeight;
   if (state.controlledMesh?.visible) {
-    state.controlledMesh.pos = localMesh.pos.slice();
+    state.controlledMesh.pos = [localMesh.pos[0], getFamilyModelCenterY(state.jumpHeight), localMesh.pos[2]];
     state.controlledMesh.rotY = state.yaw + FAMILY_MODEL_YAW_OFFSET;
   }
 
@@ -2610,7 +3791,7 @@ function updateMovement(deltaTime) {
   dirZ /= length;
 
   const distance = (isLobbyEnvironmentActive() ? LOBBY_MOVE_SPEED : PLAYER_MOVE_SPEED)
-    * deltaTime;
+    * Animador.speedFactor(getLocalPose()) * deltaTime;
   const [halfX, halfZ] = getLocalActorHalfExtents();
   const movementBounds = isLobbyEnvironmentActive() ? lobbyMovementBounds : worldBounds;
   const targetX = clamp(
@@ -2631,7 +3812,7 @@ function updateMovement(deltaTime) {
   state.grounded = isActorGrounded(localMesh.pos[0], localMesh.pos[2]);
   localMesh.pos[1] = playerBaseY + state.jumpHeight;
   if (state.controlledMesh?.visible) {
-    state.controlledMesh.pos = localMesh.pos.slice();
+    state.controlledMesh.pos = [localMesh.pos[0], getFamilyModelCenterY(state.jumpHeight), localMesh.pos[2]];
     state.controlledMesh.rotY = state.yaw + FAMILY_MODEL_YAW_OFFSET;
   }
 }
@@ -2726,10 +3907,14 @@ function updateCamera(deltaTime) {
 
   if (state.currentState?.role === 'seeker'
     || (hiderActive && state.hiderFirstPerson)) {
+    const seekerView = state.currentState?.role === 'seeker';
     setFirstPersonCamera(
       localMesh,
       target,
-      hiderActive ? HIDER_FIRST_PERSON_FORWARD_OFFSET : 0,
+      seekerView ? SEEKER_FIRST_PERSON_FORWARD_OFFSET
+        : hiderActive ? HIDER_FIRST_PERSON_FORWARD_OFFSET : 0,
+      undefined,
+      seekerView ? SEEKER_FIRST_PERSON_EYE_RATIO : FIRST_PERSON_EYE_RATIO,
     );
     return;
   }
@@ -2856,12 +4041,18 @@ function connectSocket() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   state.socket = new WebSocket(`${protocol}//${window.location.host}`);
 
-  state.socket.addEventListener('open', () => setBanner('Conectado ao servidor'));
+  state.socket.addEventListener('open', () => {
+    setBanner('Conectado ao servidor');
+    sendPlayerName();
+  });
   state.socket.addEventListener('message', (event) => {
     const packet = JSON.parse(event.data);
     if (packet.type !== 'state') return;
 
     const nextState = packet.state;
+    if (nextState.phase === 'finished' && state.currentState?.phase !== 'finished') {
+      showMatchResult(nextState);
+    }
     if (nextState.phase === 'roleReveal'
       && state.currentState?.phase !== 'roleReveal') {
       state.roleRevealStartedAt = Date.now();
@@ -2905,6 +4096,19 @@ function connectSocket() {
   state.socket.addEventListener('error', () => setBanner('Não foi possível conectar ao servidor.'));
 }
 
+// Pose, animação e hitbox do personagem local, enviadas junto com a posição: o
+// servidor guarda no personagem escondido (tiro e colisão do procurador usam a
+// hitbox) e os outros jogadores veem a pose/animação.
+function getLocalPoseNetworkFields() {
+  if (isLocalSeekerActive()) {
+    return { pose: getLocalPose(), anim: state.localAnimState || 'idle' };
+  }
+  if (!isLocalCharacterActive()) return {};
+  const hitbox = getLocalPoseHitbox()
+    || { height: PLAYER_HEIGHT, halfX: PLAYER_COLLISION_HALF_WIDTH, halfZ: PLAYER_COLLISION_HALF_WIDTH };
+  return { pose: getLocalPose(), anim: state.localAnimState || 'idle', hitbox };
+}
+
 function sendPlayerState() {
   if (state.socket?.readyState !== WebSocket.OPEN || !canMove()) return;
   const localMesh = getLocalMesh();
@@ -2915,11 +4119,14 @@ function sendPlayerState() {
     z: localMesh.pos[2],
     y: state.jumpHeight,
     rotationY: localMesh.rotY - (localMesh.modelYawOffset || 0),
+    ...getLocalPoseNetworkFields(),
   };
   const moved = !state.lastSentPosition
     || Math.hypot(position.x - state.lastSentPosition.x, position.z - state.lastSentPosition.z) > 0.02
     || Math.abs(position.y - (state.lastSentPosition.y || 0)) > 0.02
-    || Math.abs(position.rotationY - state.lastSentPosition.rotationY) > 0.02;
+    || Math.abs(position.rotationY - state.lastSentPosition.rotationY) > 0.02
+    || position.pose !== state.lastSentPosition.pose
+    || position.anim !== state.lastSentPosition.anim;
   const now = performance.now();
   if (!moved || now - state.lastSentAt < 33) return;
 
@@ -2982,15 +4189,13 @@ function isLobbySphereAimed() {
   return sphereDistance < blockerDistance;
 }
 
-function nearestBlockerT(origin, dir) {
-  let best = Infinity;
-  raycastBlockers.forEach((b) => {
-    const t = rayBox(origin, dir, b);
-    if (t !== null && t < best) best = t;
-  });
-  const doorHit = nearestDoorHit(origin, dir);
-  if (doorHit && doorHit.distance < best) best = doorHit.distance;
-  return best;
+// Obstáculo mais próximo no caminho do tiro, até maxDistance. Usa a geometria real da
+// casa (grade de colisão de 10 cm + superfícies exatas + portas), a mesma usada pela
+// câmera. Antes eram as caixas envolventes (AABB) de cada objeto: num objeto como a
+// árvore de Natal a caixa é bem maior que a árvore, e o tiro em quem estava logo atrás
+// dela contava como erro mesmo com a mira no personagem.
+function nearestBlockerT(origin, dir, maxDistance) {
+  return nearestSceneHit(origin, dir, maxDistance);
 }
 
 function flashCrosshair(color) {
@@ -3002,6 +4207,17 @@ function flashCrosshair(color) {
   }, 250);
 }
 
+// Caixa do personagem para o tiro, conforme a pose (em pé, agachado ou deitado):
+// pés no chão (centro do modelo - 0,605 m) até a altura da hitbox.
+function getFamilyCaptureBox(member, mesh) {
+  const hitbox = getHiddenCharacterHitbox(state.currentState?.family?.[member]);
+  const feet = mesh.pos[1] - PLAYER_HEIGHT / 2;
+  return {
+    min: [mesh.pos[0] - hitbox.halfX, feet, mesh.pos[2] - hitbox.halfZ],
+    max: [mesh.pos[0] + hitbox.halfX, feet + hitbox.height, mesh.pos[2] + hitbox.halfZ],
+  };
+}
+
 function tryCapture() {
   if (state.currentState?.phase !== 'seek' || state.currentState.role !== 'seeker'
     || state.socket?.readyState !== WebSocket.OPEN
@@ -3010,16 +4226,16 @@ function tryCapture() {
   }
 
   const o = camera.pos;
-  const wallT = nearestBlockerT(o, camLook);
   let hit = null;
   let bestT = Infinity;
 
-  // 1) raio exato contra a caixa do personagem (levemente aumentada)
+  // 1) raio exato contra a caixa do personagem (levemente aumentada), desde que nada
+  //    da casa esteja na frente dele
   FAMILY.forEach((member) => {
     const m = state.familyMeshes[member];
     if (state.currentState.family[member].found || !m?.visible) return;
-    const t = rayBox(o, camLook, inflateBox(makeBox(m), 0.15));
-    if (t !== null && t < wallT && t < bestT) {
+    const t = rayBox(o, camLook, inflateBox(getFamilyCaptureBox(member, m), 0.15));
+    if (t !== null && t < bestT && nearestBlockerT(o, camLook, t) >= t) {
       bestT = t;
       hit = member;
     }
@@ -3037,13 +4253,14 @@ function tryCapture() {
       const u = [d[0] / dist, d[1] / dist, d[2] / dist];
       const c = u[0] * camLook[0] + u[1] * camLook[1] + u[2] * camLook[2];
       if (c > bestCos
-        && nearestBlockerT(o, u) >= dist - 0.8) {
+        && nearestBlockerT(o, u, dist - 0.8) >= dist - 0.8) {
         bestCos = c;
         hit = member;
       }
     });
   }
 
+  fireSeekerWeapon();
   flashCrosshair(hit ? '#22c55e' : '#ef4444');
   state.socket.send(JSON.stringify({ type: 'capture', payload: { member: hit } }));
 }
@@ -3117,6 +4334,8 @@ function drawObject(o, isStatic) {
   if (mesh.parts) {
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform2fv(U.uvScale, [1, 1]);
+    const skinned = Boolean(o.animator);
+    if (skinned) gl.uniformMatrix4fv(U.jointMats, false, o.animator.jointMatrices);
     mesh.parts.forEach((part) => {
       if (isStatic && !isBoundsVisible(part.bounds, frustumPlanes)) return;
       gl.uniform3fv(U.solidColor, part.color);
@@ -3124,6 +4343,9 @@ function drawObject(o, isStatic) {
       gl.uniform1f(U.materialAlpha, part.alpha);
       gl.bindTexture(gl.TEXTURE_2D, part.texture);
       bindMesh(part);
+      const useSkin = skinned && Boolean(part.skinBuffer);
+      gl.uniform1f(U.useSkin, useSkin ? 1 : 0);
+      bindSkinAttributes(useSkin ? part : null);
       if (part.blend) gl.depthMask(false);
       gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_INT, 0);
       if (part.blend) gl.depthMask(true);
@@ -3133,6 +4355,8 @@ function drawObject(o, isStatic) {
 
   gl.uniform3fv(U.solidColor, o.color);
   gl.uniform1f(U.useTex, o.tex ? 1 : 0);
+  gl.uniform1f(U.useSkin, 0);
+  bindSkinAttributes(null);
   gl.uniform2fv(U.uvScale, o.uvScale);
   if (o.tex) {
     gl.activeTexture(gl.TEXTURE0);
@@ -3231,7 +4455,8 @@ function drawScene() {
   const view = createCamera(camera.pos, camera.target,
     [camera.pos[0], camera.pos[1] + 1, camera.pos[2]]);
   const viewGL = toGL4(view);
-  frustumPlanes = extractFrustumPlanes(multiplyMat4(projGL, viewGL));
+  lastViewProj = multiplyMat4(projGL, viewGL);
+  frustumPlanes = extractFrustumPlanes(lastViewProj);
   gl.uniformMatrix4fv(U.view, false, viewGL);
   gl.uniformMatrix4fv(U.proj, false, projGL);
   gl.uniform3fv(U.viewPos, camera.pos);
@@ -3250,13 +4475,95 @@ function drawScene() {
     doorFrames.forEach((frame) => { if (!frame.collisionOnly) drawObject(frame, false); });
     doors.forEach((door) => {
       drawObject(door.leaf, false);
-      drawObject(door.mirrored, false);
+      if (door.mirrored) drawObject(door.mirrored, false);
     });
   }
+  drawSeekerViewModel();
+  drawCharacterHologram();
+}
+
+/* ---------- Nome do jogador ---------- */
+function sendPlayerName() {
+  if (!state.playerName || state.socket?.readyState !== WebSocket.OPEN) return;
+  state.socket.send(JSON.stringify({ type: 'setName', payload: { name: state.playerName } }));
+}
+
+nameInput.value = localStorage.getItem(PLAYER_NAME_STORAGE_KEY) || '';
+nameInput.focus();
+nameDialog.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const name = nameInput.value.replace(/\s+/g, ' ').trim().slice(0, 16);
+  if (!name) return;
+  state.playerName = name;
+  localStorage.setItem(PLAYER_NAME_STORAGE_KEY, name);
+  nameDialog.classList.add('hidden');
+  nameInput.blur();
+  canvas.focus();
+  sendPlayerName();
+});
+
+// Nome em preto acima de cada cubo do lobby: projeta o ponto acima do cubo para a tela.
+function updateNameTags() {
+  const players = state.currentState?.players || [];
+  const showTags = state.currentState?.phase === 'lobby' && lastViewProj;
+  const used = new Set();
+  if (showTags) {
+    players.forEach((player, index) => {
+      const mesh = state.playerMeshes.get(player.id);
+      if (!mesh || !mesh.visible || !player.name) return;
+      const top = [mesh.pos[0], mesh.pos[1] + mesh.scale[1] / 2 + 0.3, mesh.pos[2]];
+      const m = lastViewProj;
+      const clipX = m[0] * top[0] + m[4] * top[1] + m[8] * top[2] + m[12];
+      const clipY = m[1] * top[0] + m[5] * top[1] + m[9] * top[2] + m[13];
+      const clipW = m[3] * top[0] + m[7] * top[1] + m[11] * top[2] + m[15];
+      if (clipW <= 0.1) return;
+      const x = (clipX / clipW * 0.5 + 0.5) * window.innerWidth;
+      const y = (1 - (clipY / clipW * 0.5 + 0.5)) * window.innerHeight;
+      if (x < -100 || x > window.innerWidth + 100 || y < -50 || y > window.innerHeight + 50) return;
+      let tag = nameTags.querySelector(`[data-player="${CSS.escape(player.id)}"]`);
+      if (!tag) {
+        tag = document.createElement('span');
+        tag.dataset.player = player.id;
+        nameTags.appendChild(tag);
+      }
+      if (tag.textContent !== player.name) tag.textContent = player.name;
+      tag.style.left = `${x}px`;
+      tag.style.top = `${y}px`;
+      used.add(player.id);
+    });
+  }
+  [...nameTags.children].forEach((tag) => {
+    if (!used.has(tag.dataset.player)) tag.remove();
+  });
+}
+
+/* ---------- Fim da partida ---------- */
+function showMatchResult(finishedState) {
+  const players = finishedState.players || [];
+  const describe = (list) => list.map((player) => {
+    const index = players.indexOf(player);
+    const name = getPlayerName(player, index);
+    return player.id === state.localPlayerId ? `${name} (você)` : name;
+  }).join(', ') || '—';
+  const seekers = players.filter((player) => player.role === 'seeker');
+  const hiders = players.filter((player) => player.role === 'hider');
+  const seekerWon = finishedState.winner === 'seeker';
+  const winners = seekerWon ? seekers : hiders;
+  const losers = seekerWon ? hiders : seekers;
+  const localWon = finishedState.winner === finishedState.role;
+
+  resultTitle.textContent = localWon ? 'Você venceu!' : 'Você perdeu!';
+  resultWinners.textContent = `Venceu: ${describe(winners)} (${seekerWon ? 'procurador' : 'escondedores'})`;
+  resultLosers.textContent = `Perdeu: ${describe(losers)} (${seekerWon ? 'escondedores' : 'procurador'})`;
+  resultOverlay.className = `resultOverlay ${localWon ? 'won' : 'lost'}`;
+  if (document.pointerLockElement) document.exitPointerLock();
+  clearTimeout(resultHideTimer);
+  resultHideTimer = setTimeout(() => resultOverlay.classList.add('hidden'), RESULT_VISIBLE_MS);
 }
 
 /* ---------- Eventos ---------- */
 document.addEventListener('keydown', (event) => {
+  if (event.target instanceof HTMLInputElement) return;
   keys.add(event.code);
   if (event.key.length === 1) keys.add(event.key.toLowerCase());
   if (event.code.startsWith('Arrow')) event.preventDefault();
@@ -3363,6 +4670,10 @@ window.addEventListener('mousemove', (event) => {
 
 canvas.addEventListener('click', (event) => {
   if (event.button !== 0) return;
+  if (!nameDialog.classList.contains('hidden')) {
+    nameInput.focus();
+    return;
+  }
 
   const phase = state.currentState?.phase;
   if (phase === 'lobby') {
@@ -3454,8 +4765,11 @@ function animate() {
   updateInterpolatedPlayers(now);
   updateCamera(deltaTime);
   animateObjects(deltaTime);
+  updateCharacterAnimations(deltaTime);
+  updateMusic(state.currentState?.phase);
   updateLobby();
   drawScene();
+  updateNameTags();
   requestAnimationFrame(animate);
 }
 
@@ -3570,15 +4884,23 @@ function init() {
       if (!r.ok) throw new Error(`Modelo não encontrado (${DOOR_GLB_SRC})`);
       return r.arrayBuffer();
     }),
+    ...ENTRY_DOOR_DEFINITIONS.map(({ src }) => fetch(encodeURI(src)).then((r) => {
+      if (!r.ok) throw new Error(`Modelo não encontrado (${src})`);
+      return r.arrayBuffer();
+    })),
     ...names.map((n) => loadImage(TEXTURE_SRC[n])),
   ]).then((res) => {
     const parsedHouse = parseGLB(res[1]);
     const parsedSeeker = parseGLB(res[2]);
+    seekerSkeleton = parseSkinnedGLB(res[2]);
     const parsedLobby = parseGLB(res[3 + familyMembers.length]);
     const parsedDoor = parseGLB(res[4 + familyMembers.length]);
+    const parsedEntryDoors = ENTRY_DOOR_DEFINITIONS
+      .map((definition, index) => parseGLB(res[5 + familyMembers.length + index]));
     const parsedFamily = {};
     familyMembers.forEach((member, index) => {
       parsedFamily[member] = parseGLB(res[index + 3]);
+      familySkeletons[member] = parseSkinnedGLB(res[index + 3]);
     });
     return (async () => {
       const decodedGLTFImages = await Promise.all([
@@ -3586,7 +4908,9 @@ function init() {
         decodeGLTFImages(parsedSeeker),
         ...familyMembers.map((member) => decodeGLTFImages(parsedFamily[member])),
         decodeGLTFImages(parsedLobby),
+        ...parsedEntryDoors.map(decodeGLTFImages),
       ]);
+      const entryDoorImages = decodedGLTFImages.slice(3 + familyMembers.length);
       const houseImages = decodedGLTFImages[0];
       const seekerImages = decodedGLTFImages[1];
       const familyImageSets = decodedGLTFImages.slice(2, 2 + familyMembers.length);
@@ -3606,6 +4930,8 @@ function init() {
         parsedLobby,
         lobbyImages,
         parsedDoor,
+        parsedEntryDoors,
+        entryDoorImages,
       };
     })();
   }).then(({
@@ -3619,9 +4945,11 @@ function init() {
     parsedLobby,
     lobbyImages,
     parsedDoor,
+    parsedEntryDoors,
+    entryDoorImages,
   }) => {
     const images = {};
-    const imageOffset = 5 + familyMembers.length;
+    const imageOffset = 5 + familyMembers.length + ENTRY_DOOR_DEFINITIONS.length;
     names.forEach((n, i) => { images[n] = resources[i + imageOffset]; });
     if (!initGL()) return;
     configScene(
@@ -3637,6 +4965,9 @@ function init() {
       lobbyImages,
       parsedDoor,
     );
+    entryDoorModels = ENTRY_DOOR_DEFINITIONS.map((definition, index) => createEntryDoorModel(
+      parsedEntryDoors[index], entryDoorImages[index], definition,
+    ));
     buildHouse(parsedHouse, parsedLobby);
     connectSocket();
     fpsSampleStartedAt = performance.now();

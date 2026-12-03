@@ -13,22 +13,52 @@ const FAMILY_LABELS = { pai: 'Matthew', mae: 'Lisa', filho: 'James' };
 const MAX_PLAYERS = 4;
 const MAX_SEEKER_SHOTS = 5;
 // Portas dos quartos (as mesmas ids de DOOR_DEFINITIONS no cliente).
-const DOOR_IDS = ['casal', 'filho', 'hospedes'];
+const DOOR_IDS = ['casal', 'filho', 'hospedes', 'principal', 'rua'];
 const ARENA_LIMIT = 55;
 const SEEKER_HALF_EXTENTS = [0.193, 0.811];
 const FAMILY_HALF_EXTENTS = [0.501, 0.118];
 const CHARACTER_COLLISION_PADDING = 0.05;
-const SEEKER_MODEL_YAW_OFFSET = Math.PI / 2;
+const SEEKER_MODEL_YAW_OFFSET = Math.PI;   // sequestrador.glb novo olha para +Z (como a família)
 const SEEKER_HEIGHT = 1.93;
 const FAMILY_HEIGHT = 1.21;
+// Poses e animações dos personagens (animador.js no cliente).
+const POSES = ['stand', 'crouch', 'lying'];
+const ANIM_STATES = ['idle', 'run', 'back', 'left', 'right', 'jump', 'crouch', 'crawl', 'lying'];
+
+// Hitbox enviada pelo cliente (altura e metades em X/Z): só aceita números em faixas
+// razoáveis; fora disso, fica sem hitbox (o servidor usa o padrão em pé).
+function sanitizeHitbox(hitbox) {
+  if (!hitbox) return null;
+  const height = Number(hitbox.height);
+  const halfX = Number(hitbox.halfX);
+  const halfZ = Number(hitbox.halfZ);
+  if (![height, halfX, halfZ].every(Number.isFinite)) return null;
+  return {
+    height: Math.max(0.2, Math.min(2.5, height)),
+    halfX: Math.max(0.05, Math.min(1.5, halfX)),
+    halfZ: Math.max(0.05, Math.min(1.5, halfZ)),
+  };
+}
 const ROLE_REVEAL_DURATION_MS = 4500;
 const HIDE_DURATION_MS = 120000;
+// Tempo mostrando o resultado antes de todos voltarem para o lobby.
+const FINISHED_TO_LOBBY_MS = 2000;
+const MAX_NAME_LENGTH = 16;
 // Área interna do lobby (entre as paredes do lobby.glb) e altura máxima de pulo, para
 // alcançar os cubinhos presos nas paredes.
 const LOBBY_BOUNDS = { minX: -3.85, maxX: 16.88, minZ: -12.79, maxZ: 7.67 };
 const LOBBY_MAX_JUMP_HEIGHT = 25;
 const LOBBY_SPAWN_CENTER = { x: 6.7681508, z: -2.6975102 };
 const LOBBY_SPAWN_RADIUS = 3.7;
+// Início da partida. rotationY segue o yaw do cliente (olha para (-sen, -cos) em XZ).
+// Procurador: na rua, ao lado da porta dianteira da van (lado da casa), olhando a casa.
+const SEEKER_SPAWN = { x: 21.9, z: -12.5, rotationY: Math.PI / 2 };
+// Escondedores: no chão da sala de estar, ao lado do sofá grande e virados para ele.
+const HIDER_SPAWNS = [
+  { x: 4.0, z: 0.0, rotationY: Math.PI },
+  { x: 2.6, z: 0.0, rotationY: Math.PI },
+  { x: 5.4, z: 0.0, rotationY: Math.PI },
+];
 
 function randomLobbyColor(players) {
   const usedColors = new Set([...players.values()].map((player) => player.color));
@@ -51,6 +81,15 @@ function randomLobbyColor(players) {
       .toString(16).padStart(2, '0')).join('')}`;
   } while (usedColors.has(color));
   return color;
+}
+
+// Nome digitado no lobby: sem caracteres de controle, sem < >, até MAX_NAME_LENGTH.
+function sanitizeName(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_NAME_LENGTH);
 }
 
 function getLobbySpawn(index) {
@@ -81,6 +120,7 @@ class Match {
     this.hidden = this.createHiddenState();
     this.doors = this.createDoorState();
     this.winner = null;
+    this.finishedAt = 0;
     this.startLoop();
   }
 
@@ -88,7 +128,13 @@ class Match {
     return Object.fromEntries(FAMILY.map((name) => [
       name,
       {
-        confirmed: false, found: false, ownerId: null, position: { x: 0, y: 0, z: -10 }, rotationY: 0,
+        confirmed: false,
+        found: false,
+        ownerId: null,
+        position: { x: 0, y: 0, z: -10 },
+        rotationY: 0,
+        pose: 'stand',
+        hitbox: null,
       },
     ]));
   }
@@ -117,7 +163,11 @@ class Match {
       id: playerId,
       ws,
       color: randomLobbyColor(this.players),
+      name: '',
       role: null,
+      pose: 'stand',
+      anim: 'idle',
+      hitbox: null,
       selectedCharacter: null,
       characterReady: false,
       controllingCharacter: false,
@@ -128,6 +178,23 @@ class Match {
     });
     this.broadcastPlayersState();
     return playerId;
+  }
+
+  setName(playerId, name) {
+    const player = this.players.get(playerId);
+    if (!player) return;
+    player.name = sanitizeName(name);
+    this.broadcastPlayersState();
+  }
+
+  // Fim de partida: guarda o horário para o tick() voltar todos ao lobby depois de
+  // FINISHED_TO_LOBBY_MS (o cliente mostra quem venceu e quem perdeu nesse meio-tempo).
+  finishMatch(winner, message) {
+    this.phase = 'finished';
+    this.winner = winner;
+    this.finishedAt = Date.now();
+    this.message = message;
+    this.players.forEach((entry) => { entry.controllingCharacter = false; });
   }
 
   disconnectPlayer(playerId) {
@@ -147,6 +214,7 @@ class Match {
     this.hidden = this.createHiddenState();
     this.doors = this.createDoorState();
     this.winner = null;
+    this.finishedAt = 0;
     this.message = 'Todos os jogadores devem confirmar para iniciar o sorteio.';
     let spawnIndex = 0;
     this.players.forEach((player) => {
@@ -158,6 +226,9 @@ class Match {
       player.controllingCharacter = false;
       player.ready = false;
       player.shotsRemaining = MAX_SEEKER_SHOTS;
+      player.pose = 'stand';
+      player.anim = 'idle';
+      player.hitbox = null;
       player.position = spawn.position;
       player.rotationY = spawn.rotationY;
     });
@@ -252,6 +323,8 @@ class Match {
       ownerId: playerId,
       position: { ...player.position },
       rotationY: Number(player.rotationY) || 0,
+      pose: player.pose,
+      hitbox: player.hitbox,
     };
     this.message = `${FAMILY_LABELS[member]} foi escondido.`;
     this.advanceHidePhase();
@@ -332,9 +405,14 @@ class Match {
       && (!movingCharacter || movingCharacter.found)) return;
     player.position = nextPosition;
     player.rotationY = Number(rotationY);
+    if (POSES.includes(payload.pose)) player.pose = payload.pose;
+    if (ANIM_STATES.includes(payload.anim)) player.anim = payload.anim;
+    if (payload.hitbox) player.hitbox = sanitizeHitbox(payload.hitbox);
     if (movingCharacter) {
       movingCharacter.position = { ...nextPosition };
       movingCharacter.rotationY = player.rotationY;
+      movingCharacter.pose = player.pose;
+      movingCharacter.hitbox = player.hitbox;
     }
     if (this.phase === 'seek') this.scheduleMovementBroadcast();
   }
@@ -365,14 +443,18 @@ class Match {
     const playerTop = playerBottom + SEEKER_HEIGHT;
     return FAMILY.some((member) => {
       const character = this.hidden[member];
+      // Hitbox da pose (agachado/deitado) quando o cliente mandou; senão, em pé.
+      const hitbox = character.hitbox;
+      const characterHalfX = hitbox ? hitbox.halfX : FAMILY_HALF_EXTENTS[0];
+      const characterHalfZ = hitbox ? hitbox.halfZ : FAMILY_HALF_EXTENTS[1];
       const characterBottom = Number(character.position.y) || 0;
-      const characterTop = characterBottom + FAMILY_HEIGHT;
+      const characterTop = characterBottom + (hitbox ? hitbox.height : FAMILY_HEIGHT);
       if (playerTop <= characterBottom || playerBottom >= characterTop) return false;
       return character.confirmed && !character.found
         && Math.abs(position.x - character.position.x)
-          < seekerHalfX + FAMILY_HALF_EXTENTS[0] + CHARACTER_COLLISION_PADDING
+          < seekerHalfX + characterHalfX + CHARACTER_COLLISION_PADDING
         && Math.abs(position.z - character.position.z)
-          < seekerHalfZ + FAMILY_HALF_EXTENTS[1] + CHARACTER_COLLISION_PADDING;
+          < seekerHalfZ + characterHalfZ + CHARACTER_COLLISION_PADDING;
     });
   }
 
@@ -398,25 +480,23 @@ class Match {
 
     const assigned = FAMILY.filter((name) => this.hidden[name].ownerId);
     if (assigned.every((name) => this.hidden[name].found)) {
-      this.phase = 'finished';
-      this.winner = 'seeker';
-      this.message = 'O procurador venceu!';
+      this.finishMatch('seeker', 'O procurador venceu!');
     } else if (player.shotsRemaining === 0) {
-      this.phase = 'finished';
-      this.winner = 'hider';
-      this.players.forEach((entry) => { entry.controllingCharacter = false; });
-      this.message = 'O procurador ficou sem tentativas. Os escondedores venceram!';
+      this.finishMatch('hider', 'O procurador ficou sem tentativas. Os escondedores venceram!');
     }
     this.broadcastPlayersState();
   }
 
   tick() {
     if (this.phase === 'roleReveal' && Date.now() - this.roundStartedAt >= ROLE_REVEAL_DURATION_MS) {
+      let hiderIndex = 0;
       this.players.forEach((player) => {
-        player.position = player.role === 'seeker'
-          ? { x: -3, y: 0, z: 20 }
-          : { x: 0, y: 0, z: -10 };
-        player.rotationY = Math.PI;
+        const spawn = player.role === 'seeker' ? SEEKER_SPAWN : HIDER_SPAWNS[hiderIndex++ % HIDER_SPAWNS.length];
+        player.position = { x: spawn.x, y: 0, z: spawn.z };
+        player.rotationY = spawn.rotationY;
+        player.pose = 'stand';
+        player.anim = 'idle';
+        player.hitbox = null;
       });
       this.phase = 'characterSelect';
       this.message = 'Escondedores: escolham e confirmem seus personagens.';
@@ -431,11 +511,12 @@ class Match {
     }
 
     if (this.phase === 'seek' && this.seekTimerEnds > 0 && Date.now() >= this.seekTimerEnds) {
-      this.phase = 'finished';
-      this.winner = 'hider';
-      this.players.forEach((player) => { player.controllingCharacter = false; });
-      this.message = 'Tempo esgotado! Os escondedores venceram.';
+      this.finishMatch('hider', 'Tempo esgotado! Os escondedores venceram.');
       this.broadcastPlayersState();
+    }
+
+    if (this.phase === 'finished' && Date.now() - this.finishedAt >= FINISHED_TO_LOBBY_MS) {
+      this.resetToLobby();
     }
 
     if (['lobby', 'characterSelect', 'hide', 'seek'].includes(this.phase)
@@ -480,6 +561,10 @@ class Match {
         name,
         {
           name: FAMILY_LABELS[name],
+          pose: maySeeLocations ? this.hidden[name].pose : 'stand',
+          hitbox: maySeeLocations ? this.hidden[name].hitbox : null,
+          // Animação do dono enquanto ele move o personagem na procura.
+          anim: maySeeLocations ? this.getControlledAnim(name) : null,
           position: maySeeLocations ? this.hidden[name].position : { x: 0, y: 0, z: 0 },
           rotationY: maySeeLocations ? this.hidden[name].rotationY || 0 : 0,
           confirmed: maySeeLocations && this.hidden[name].confirmed,
@@ -489,6 +574,7 @@ class Match {
       ])),
       players: [...this.players.values()].map((p) => ({
         id: p.id,
+        name: p.name,
         color: p.color,
         role: p.role,
         selectedCharacter: p.selectedCharacter,
@@ -497,8 +583,16 @@ class Match {
         ready: p.ready,
         position: p.position,
         rotationY: p.rotationY,
+        // Pose e animação atuais (os outros escondedores veem o personagem animado).
+        pose: p.pose,
+        anim: p.anim,
       })),
     };
+  }
+
+  getControlledAnim(member) {
+    const owner = this.players.get(this.hidden[member].ownerId);
+    return owner?.controllingCharacter ? owner.anim : null;
   }
 
   getMessageFor(role) {
@@ -548,6 +642,7 @@ wss.on('connection', (ws) => {
       const data = JSON.parse(String(raw));
       const { type, payload } = data;
       if (type === 'playerState') match.handlePlayerPosition(playerId, payload || {});
+      if (type === 'setName') match.setName(playerId, payload?.name);
       if (type === 'confirmHide') match.confirmHidePosition(playerId);
       if (type === 'selectCharacter') match.selectCharacter(playerId, payload?.member);
       if (type === 'confirmCharacterSelection') match.confirmCharacterSelection(playerId);

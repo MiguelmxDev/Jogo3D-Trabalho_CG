@@ -107,60 +107,96 @@ html, body {
   color: #cbd5e1;
 }
 
+/* Roleta do sorteio: uma fatia por jogador, na cor do cubo dele no lobby. O disco é
+   girado pelo game.js (desacelerando até parar no procurador sorteado pelo servidor). */
 .rouletteWheel {
   position: relative;
   display: grid;
-  width: 176px;
-  height: 176px;
+  width: 220px;
+  height: 220px;
   margin: 22px auto 16px;
   place-items: center;
-  border: 5px solid rgba(226, 232, 240, 0.92);
+  border: 6px solid rgba(226, 232, 240, 0.92);
   border-radius: 50%;
   background: #1e293b;
   box-shadow:
     0 0 0 8px rgba(148, 163, 184, 0.08),
     0 0 42px rgba(56, 189, 248, 0.28);
+  transition: box-shadow 0.4s ease;
 }
 
-.rouletteWheel::before {
+.rouletteDisc {
   position: absolute;
   inset: 0;
+  overflow: hidden;
   border-radius: 50%;
-  background: conic-gradient(
-    #38bdf8 0deg 60deg,
-    #2563eb 60deg 120deg,
-    #c084fc 120deg 180deg,
-    #fb7185 180deg 240deg,
-    #f97316 240deg 300deg,
-    #facc15 300deg 360deg
-  );
-  content: "";
-  animation: rouletteSpin 0.52s cubic-bezier(0.25, 0.7, 0.2, 1) infinite;
-  box-shadow: inset 0 0 20px rgba(15, 23, 42, 0.4);
+  /* Antes do sorteio (conectando), o game.js troca pelas cores dos jogadores depois. */
+  background: conic-gradient(#38bdf8 0deg 90deg, #c084fc 90deg 180deg,
+    #fb7185 180deg 270deg, #facc15 270deg 360deg);
+  box-shadow: inset 0 0 24px rgba(15, 23, 42, 0.45);
+  will-change: transform;
 }
 
+.rouletteDisc .slice {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0;
+  height: 0;
+}
+
+.rouletteDisc .slice b {
+  position: absolute;
+  left: 0;
+  top: -78px;
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(2, 6, 23, 0.55);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  transition: background 0.3s ease, transform 0.3s ease;
+}
+
+/* Divisórias entre fatias */
+.rouletteDisc .divider {
+  position: absolute;
+  top: 0;
+  left: calc(50% - 1px);
+  width: 2px;
+  height: 50%;
+  background: rgba(15, 23, 42, 0.55);
+  transform-origin: 50% 100%;
+}
+
+/* Ponteiro */
 .rouletteWheel::after {
   position: absolute;
-  top: -13px;
+  top: -16px;
   z-index: 2;
   width: 0;
   height: 0;
-  border-right: 12px solid transparent;
-  border-left: 12px solid transparent;
-  border-top: 20px solid #facc15;
+  border-right: 13px solid transparent;
+  border-left: 13px solid transparent;
+  border-top: 24px solid #facc15;
   content: "";
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6));
+  transform-origin: 50% 0;
 }
 
-.rouletteWheel.stopped::before {
-  animation: none;
-  filter: saturate(1.2) brightness(1.15);
-}
+/* Cada troca de fatia sob o ponteiro alterna tickA/tickB, reiniciando a "batida". */
+.rouletteWheel.tickA::after { animation: pointerTickA 0.14s ease-out; }
+.rouletteWheel.tickB::after { animation: pointerTickB 0.14s ease-out; }
 
 .rouletteWheel span {
   z-index: 1;
   display: grid;
-  width: 82px;
-  height: 82px;
+  width: 92px;
+  height: 92px;
+  padding: 4px;
   place-items: center;
   border: 3px solid rgba(226, 232, 240, 0.9);
   border-radius: 50%;
@@ -169,31 +205,146 @@ html, body {
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.06em;
+  line-height: 1.25;
   box-shadow: 0 3px 14px rgba(0, 0, 0, 0.55);
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.rouletteWheel.stopped {
+  animation: wheelWinner 0.9s ease-in-out infinite alternate;
+}
+
+.rouletteWheel.stopped span {
+  border-color: #f87171;
+  color: #fecaca;
+  font-size: 10px;
+  letter-spacing: 0.01em;
+  animation: hubPop 0.45s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+}
+
+.rouletteDisc .slice.winner b {
+  background: #dc2626;
+  transform: translateX(-50%) scale(1.25);
+}
+
+.rouletteDisc .slice.loser {
+  filter: brightness(0.6);
 }
 
 .rouletteWheel.hidden {
   display: none;
 }
 
-#rouletteResult {
-  display: block;
-  min-height: 44px;
-  margin: 12px auto;
-  color: #facc15;
-  white-space: pre-line;
-  line-height: 1.7;
-  font-size: 1.05rem;
-  text-shadow: 0 0 16px rgba(250, 204, 21, 0.35);
+/* Função do jogador local, revelada quando a roleta para */
+.roleBanner {
+  margin: 4px auto 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 1.35rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  animation: bannerReveal 0.55s cubic-bezier(0.2, 1.5, 0.4, 1) both;
+}
+
+.roleBanner.seeker {
+  border: 2px solid #f87171;
+  background: rgba(127, 29, 29, 0.55);
+  color: #fecaca;
+  text-shadow: 0 0 18px rgba(248, 113, 113, 0.8);
+}
+
+.roleBanner.hider {
+  border: 2px solid #4ade80;
+  background: rgba(20, 83, 45, 0.55);
+  color: #bbf7d0;
+  text-shadow: 0 0 18px rgba(74, 222, 128, 0.7);
+}
+
+.roleBanner.hidden {
+  display: none;
+}
+
+.rouletteResult {
+  min-height: 24px;
+  margin: 8px auto;
+  padding: 0;
+  list-style: none;
+}
+
+.rouletteResult li {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 3px 0;
+  color: #e2e8f0;
+  font-size: 0.95rem;
+  animation: resultLine 0.35s ease-out both;
+}
+
+.rouletteResult li i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 3px;
+}
+
+.rouletteResult li.seeker {
+  color: #fca5a5;
+  font-weight: 800;
+}
+
+.rouletteResult li.local {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 #lobbyPlayers {
   margin-bottom: 0;
 }
 
-@keyframes rouletteSpin {
+@keyframes pointerTickA {
+  40% { transform: rotate(-16deg); }
+}
+
+@keyframes pointerTickB {
+  40% { transform: rotate(-16deg); }
+}
+
+@keyframes wheelWinner {
+  from {
+    box-shadow: 0 0 0 8px rgba(248, 113, 113, 0.12), 0 0 28px rgba(239, 68, 68, 0.35);
+  }
   to {
-    transform: rotate(360deg);
+    box-shadow: 0 0 0 12px rgba(248, 113, 113, 0.22), 0 0 64px rgba(239, 68, 68, 0.75);
+  }
+}
+
+@keyframes hubPop {
+  from { transform: scale(0.7); }
+  to { transform: scale(1); }
+}
+
+@keyframes bannerReveal {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes resultLine {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -325,6 +476,171 @@ html, body {
 
 .modal.hidden {
   display: none;
+}
+
+/* Botão de ligar/desligar a música */
+.musicToggle {
+  position: absolute;
+  z-index: 45;
+  right: 16px;
+  bottom: 16px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.8);
+  font-size: 20px;
+}
+
+.musicToggle:hover {
+  background: rgba(30, 41, 59, 0.95);
+}
+
+/* Menu de poses (tecla B), criado pelo animador.js */
+.poseMenu {
+  position: absolute;
+  z-index: 45;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(760px, calc(100vw - 40px));
+  padding: 18px;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  text-align: center;
+}
+
+.poseMenu.hidden {
+  display: none;
+}
+
+.poseCards {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  width: 100%;
+}
+
+.poseMenu button {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 230px;
+  padding: 10px;
+  background: #1e293b;
+  border: 2px solid rgba(148, 163, 184, 0.4);
+  border-radius: 12px;
+}
+
+.poseMenu button img {
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  object-fit: contain;
+  border-radius: 8px;
+  background: radial-gradient(circle at 50% 40%, rgba(148, 163, 184, 0.35), rgba(15, 23, 42, 0.2));
+}
+
+.poseMenu button span {
+  font-weight: 600;
+}
+
+.poseMenu button.selected {
+  background: #2563eb;
+  border-color: #93c5fd;
+}
+
+.poseMenu button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.poseMenu small {
+  color: #94a3b8;
+}
+
+/* Caixa de nome mostrada ao entrar */
+.nameDialog {
+  z-index: 60;
+}
+
+.nameDialog input {
+  width: 100%;
+  margin: 4px 0 16px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.6);
+  border-radius: 10px;
+  background: #0f172a;
+  color: #f8fafc;
+  font-size: 1.05rem;
+  text-align: center;
+}
+
+/* Nome acima do cubo no lobby: texto preto simples */
+.nameTags {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.nameTags span {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  color: #000;
+  font-weight: 700;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+/* Resultado da partida */
+.resultOverlay {
+  position: absolute;
+  z-index: 50;
+  /* Centralizado sem transform, que é usado pela animação de entrada */
+  inset: 0;
+  height: fit-content;
+  margin: auto;
+  width: min(460px, 86vw);
+  padding: 24px 22px 18px;
+  border: 2px solid #facc15;
+  border-radius: 18px;
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8fafc;
+  text-align: center;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  animation: bannerReveal 0.45s cubic-bezier(0.2, 1.5, 0.4, 1) both;
+}
+
+.resultOverlay.hidden {
+  display: none;
+}
+
+.resultOverlay h2 {
+  margin: 0 0 12px;
+  font-size: 1.8rem;
+}
+
+.resultOverlay.won h2 { color: #4ade80; }
+.resultOverlay.lost h2 { color: #f87171; }
+
+.resultOverlay p {
+  margin: 6px 0;
+  font-size: 1.05rem;
+}
+
+.resultOverlay small {
+  display: block;
+  margin-top: 12px;
+  color: #94a3b8;
 }
 
 .modal h2 {
